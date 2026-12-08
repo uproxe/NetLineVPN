@@ -23,6 +23,6 @@ cat <<NOTES
 | Любой Linux без установки | \`NetLineVPN-$VER-x86_64.AppImage\` |
 | Android 8 и новее | \`NetLineVPN-$VER-android-arm64.apk\` |
 
-Ядра: sing-box $SING_BOX_VERSION, Xray $XRAY_VERSION. Рядом с каждым файлом — контрольная сумма \`.sha256\`.
+Ядра: sing-box $SING_BOX_VERSION, Xray $XRAY_VERSION, usque $USQUE_VERSION (WARP). Рядом с каждым файлом — контрольная сумма \`.sha256\`.
 Сборки не подписаны платными сертификатами Microsoft и Apple — при первом запуске система покажет предупреждение (как обойти — в README).
 NOTES

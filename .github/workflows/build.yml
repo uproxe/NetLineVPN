@@ -5,7 +5,7 @@
 # при отправке тега v* или кнопкой «Run workflow» с галочкой «release».
 # Релиз не ждёт macOS (у GitHub бывают очереди на эти машины): .dmg добавляется в него, когда соберётся.
 name: build
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} — ветка {1}', inputs.release && 'Выпуск' || 'Проверка сборки', github.ref_name) || github.event.head_commit.message }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} — ветка {1}', inputs.release && 'Выпуск' || inputs.only_tests && 'Только тесты' || 'Проверка сборки', github.ref_name) || github.event.head_commit.message }}
 
 on:
   push:
@@ -16,6 +16,10 @@ on:
     inputs:
       release:
         description: 'Выпустить релиз v<версия из VERSION>'
+        type: boolean
+        default: false
+      only_tests:
+        description: 'Только тесты, без сборки установщиков'
         type: boolean
         default: false
 
@@ -71,12 +75,15 @@ jobs:
       - name: WARP и обход блокировок по-настоящему (сеть GitHub)
         # регистрация и подключение зависят от Cloudflare и сети GitHub — неудача не останавливает сборку
         continue-on-error: true
-        timeout-minutes: 8
+        timeout-minutes: 12
+        env:
+          WG_DIAG: ${{ inputs.only_tests && '1' || '' }}
         run: bash tests/warp-e2e.sh
 
   windows:
     name: Windows
     needs: test
+    if: ${{ !inputs.only_tests }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -131,6 +138,7 @@ jobs:
   linux:
     name: Linux
     needs: test
+    if: ${{ !inputs.only_tests }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -188,6 +196,7 @@ jobs:
   macos:
     name: macOS
     needs: test
+    if: ${{ !inputs.only_tests }}
     # Intel: у машин Apple Silicon на GitHub бывают долгие очереди. Сборка всё равно универсальная (M1–M4 и Intel)
     runs-on: macos-15-intel
     timeout-minutes: 90
@@ -245,6 +254,7 @@ jobs:
   android:
     name: Android
     needs: test
+    if: ${{ !inputs.only_tests }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:

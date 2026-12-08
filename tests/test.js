@@ -3,10 +3,18 @@
 const assert = require('assert');
 const L = require('../ui/lib/links.js');
 const C = require('../ui/lib/config.js');
+const W = require('../ui/lib/warp.js');
+const D = require('../ui/lib/diag.js');
+const nodeCrypto = require('crypto');
 
 let passed = 0;
+const pending = [];
 function t(name, fn) {
-  try { fn(); passed++; } catch (e) { console.error('✗ ' + name + '\n  ' + (e.stack || e)); process.exitCode = 1; }
+  const fail = (e) => { console.error('✗ ' + name + '\n  ' + (e.stack || e)); process.exitCode = 1; };
+  try {
+    const r = fn();
+    if (r && r.then) pending.push(r.then(() => { passed++; }, fail)); else passed++;
+  } catch (e) { fail(e); }
 }
 const one = (text) => { const r = L.detect(text); assert.strictEqual(r.kind, 'nodes'); return r.nodes[0]; };
 const comp = (text) => L.compile(one(text).src);
@@ -350,4 +358,125 @@ t('WireGuard в режиме прокси: имена сайтов через с
   assert.deepStrictEqual(b.singbox.route.rules[b.singbox.route.rules.length - 1], { action: 'resolve', server: 'remote' });
 });
 
-console.log(process.exitCode ? 'есть ошибки' : 'все тесты пройдены: ' + passed);
+
+// ───────── WARP и обход блокировок ─────────
+
+t('X25519: пример из RFC 7748 и совпадение с Node', () => {
+  const k = Buffer.from('a546e36bf0527c9d3b16154b82465edd62144c0ac1fc5a18506a2244ba449ac4', 'hex');
+  const u = Buffer.from('e6db6867583030db3594c1a424b15f7c726624ec26b3353b10a903a6d0ab1c4c', 'hex');
+  assert.strictEqual(Buffer.from(W.x25519(k, u)).toString('hex'), 'c3da55379de9c6908e94ea4df28d084f32eccf03491c71f754b4075577a28552');
+  const kp = W.wgKeypair();
+  const der = Buffer.concat([Buffer.from('302e020100300506032b656e04220420', 'hex'), Buffer.from(kp.priv, 'base64')]);
+  const pub = nodeCrypto.createPublicKey(nodeCrypto.createPrivateKey({ key: der, format: 'der', type: 'pkcs8' })).export({ format: 'jwk' }).x;
+  assert.strictEqual(Buffer.from(pub, 'base64url').toString('base64'), kp.pub);
+});
+
+t('P-256: ключи читаются как SEC1 и PKIX, подпись проверяется', () => {
+  const e = W.ecKeypair();
+  const priv = nodeCrypto.createPrivateKey({ key: Buffer.from(e.sec1), format: 'der', type: 'sec1' });
+  assert.ok(nodeCrypto.createPublicKey(priv).export({ format: 'der', type: 'spki' }).equals(Buffer.from(e.spki)));
+  const sig = nodeCrypto.sign('sha256', Buffer.from('netline'), priv);
+  assert.ok(nodeCrypto.verify('sha256', Buffer.from('netline'), nodeCrypto.createPublicKey({ key: Buffer.from(e.spki), format: 'der', type: 'spki' }), sig));
+});
+
+function fakeCloudflare(log) {
+  return async function (req) {
+    log.push(req);
+    const body = JSON.parse(req.body);
+    if (req.method === 'POST') {
+      assert.strictEqual(body.key_type, 'curve25519');
+      assert.ok(/^\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d\.\d{3}[+-]\d\d:\d\d$/.test(body.tos));
+      return { status: 200, body: JSON.stringify({ id: 'dev1', token: 'tok1', config: { client_id: 'AQID',
+        peers: [{ public_key: 'bmXOC+F1FxEMF9dyiK2H5/1SUtzH0JuVo51h2wPfgyo=', endpoint: { v4: '162.159.192.7:0', v6: '[2606:4700:d0::a29f:c007]:0' } }],
+        interface: { addresses: { v4: '172.16.0.2', v6: '2606:4700:110:1::2' } } } }) };
+    }
+    assert.strictEqual(req.method, 'PATCH');
+    assert.strictEqual(req.headers.Authorization, 'Bearer tok1');
+    assert.strictEqual(body.key_type, 'secp256r1');
+    assert.ok(nodeCrypto.createPublicKey({ key: Buffer.from(body.key, 'base64'), format: 'der', type: 'spki' }));
+    return { status: 200, body: JSON.stringify({ id: 'dev1', config: { peers: [{ public_key: '-----BEGIN PUBLIC KEY-----\nMFkw\n-----END PUBLIC KEY-----\n',
+      endpoint: { v4: '162.159.198.1:0', v6: '[2606:4700:103::1]:0' } }], interface: { addresses: { v4: '172.16.0.2', v6: '2606:4700:110:1::2' } } } }) };
+  };
+}
+
+t('Регистрация WARP: MASQUE и WireGuard', async () => {
+  const log = [];
+  const m = await W.register('masque', fakeCloudflare(log));
+  assert.strictEqual(log.length, 2);
+  assert.strictEqual(log[0].url, W.API + '/reg');
+  assert.strictEqual(m.endpoint_v4, '162.159.198.1');
+  assert.strictEqual(m.endpoint_v6, '2606:4700:103::1');
+  assert.strictEqual(m.access_token, 'tok1');
+  assert.ok(nodeCrypto.createPrivateKey({ key: Buffer.from(m.private_key, 'base64'), format: 'der', type: 'sec1' }));
+  const g = await W.register('wg', fakeCloudflare([]));
+  assert.deepStrictEqual(g.reserved, [1, 2, 3]);
+  assert.strictEqual(g.endpoint, '162.159.192.1:2408');
+  assert.deepStrictEqual(g.address, ['172.16.0.2/32', '2606:4700:110:1::2/128']);
+  await assert.rejects(W.register('wg', async () => ({ status: 429, body: '{}' })), /через 10–15 минут/);
+});
+
+t('WARP (MASQUE): sing-box → локальный SOCKS5 ядра WARP, ядро — напрямую', () => {
+  const b = C.build({ nodes: [W.node('h2')], mode: 'tun', os: 'windows', ruDirect: true, rulesDir: '/r',
+    ports: { clash: 1, check: 3, warp: 4, xray: [] }, secret: 's', auth: { user: 'u', pass: 'p' } });
+  assert.deepStrictEqual(b.warp, { port: 4, http2: true });
+  const o = b.singbox.outbounds.find((x) => x.tag === 'proxy');
+  assert.deepStrictEqual([o.type, o.server_port, o.username, o.password], ['socks', 4, 'u', 'p']);
+  assert.ok(b.singbox.route.rules.some((r) => r.process_name && r.process_name.indexOf('netline-warp.exe') >= 0));
+  assert.strictEqual(b.xray, null);
+});
+
+t('WARP (WireGuard): Xray с шумом перед рукопожатием', () => {
+  const acc = { private_key: 'k', peer_public_key: 'p', endpoint: '162.159.192.1:2408', address: ['172.16.0.2/32'], reserved: [1, 2, 3] };
+  const b = C.build({ nodes: [W.node('wg', acc)], mode: 'android', os: 'android', ruDirect: false, rulesDir: null,
+    ports: { clash: 1, inbound: 2, check: 3, warp: 4, xray: [5] }, secret: 's', auth: { user: 'u', pass: 'p' } });
+  const wg = b.xray.outbounds.find((o) => o.protocol === 'wireguard');
+  assert.deepStrictEqual(wg.settings.reserved, [1, 2, 3]);
+  assert.strictEqual(wg.streamSettings.finalmask.udp[0].type, 'noise');
+  assert.strictEqual(b.warp, null);
+});
+
+t('WARP: порядок способов — сначала сработавший', () => {
+  assert.deepStrictEqual(W.order(), ['h3', 'h2', 'wg']);
+  assert.deepStrictEqual(W.order('wg'), ['wg', 'h3', 'h2']);
+});
+
+t('Обход блокировок: напрямую, разбивка TLS и запрет QUIC по спискам, DoH для них', () => {
+  const b = C.build({ nodes: [W.node('dpi')], mode: 'tun', os: 'linux', ruDirect: true, rulesDir: '/r/',
+    ports: { clash: 1, check: 3, warp: 4 }, secret: 's', auth: { user: 'u', pass: 'p' } });
+  const r = b.singbox.route;
+  assert.strictEqual(r.final, 'direct');
+  assert.ok(!b.singbox.outbounds.some((o) => o.tag === 'proxy'));
+  assert.deepStrictEqual(r.rules[0], { inbound: ['check-in'], outbound: 'direct' });
+  const frag = r.rules.find((x) => x.action === 'route-options');
+  assert.deepStrictEqual(frag.rule_set, ['ru-blocked', 'youtube']);
+  assert.strictEqual(frag.tls_fragment, true);
+  assert.ok(r.rules.some((x) => x.action === 'reject' && x.network[0] === 'udp'));
+  assert.deepStrictEqual(r.rule_set.map((x) => x.path), ['/r/geosite-ru-blocked.srs', '/r/geosite-youtube.srs']);
+  assert.ok(!r.rule_set.some((x) => x.tag === 'geoip-ru'));  // «российские напрямую» тут ни к чему
+  assert.strictEqual(b.singbox.dns.final, 'local');
+  assert.deepStrictEqual(b.singbox.dns.rules, [{ rule_set: ['ru-blocked', 'youtube'], server: 'remote' }]);
+  assert.strictEqual(b.singbox.dns.servers[0].detour, undefined);
+  assert.throws(() => C.build({ nodes: [W.node('dpi'), comp('socks5://1.2.3.4:1080')], auto: true, mode: 'tun', os: 'linux',
+    ports: { clash: 1 }, secret: 's', auth: {} }), /не сочетается/);
+});
+
+t('Временный прокси для регистрации WARP', () => {
+  const c = C.bypassConfig({ port: 7, clash: 8, secret: 's', os: 'macos' });
+  assert.strictEqual(c.inbounds[0].listen_port, 7);
+  assert.strictEqual(c.route.rules[0].tls_fragment, true);
+  assert.strictEqual(c.route.auto_detect_interface, true);
+});
+
+t('Причина неудачи: по журналу последнего подключения', () => {
+  const e = 'Сервер не пропускает трафик — интернет через него не работает';
+  assert.strictEqual(D.explain({ error: e, log: '===== 1\nERROR … tls: failed to verify certificate\n===== 2\nERROR dial tcp 1.2.3.4:443: i/o timeout' }).reason, 'Сервер не отвечает');
+  assert.strictEqual(D.explain({ error: e, log: '===== 2\nERROR reality verification failed' }).reason, 'Не подошли настройки REALITY');
+  assert.strictEqual(D.explain({ error: e, log: '===== 2\nERROR dial tcp: connect: connection refused' }).reason, 'Сервер отказал в соединении');
+  assert.strictEqual(D.explain({ error: e, log: '===== 2\nx509: certificate has expired or is not yet valid' }).reason, 'Похоже, на устройстве неверные дата или время');
+  assert.strictEqual(D.explain({ error: e, log: '' }).reason, 'Через сервер не открываются сайты');
+  assert.ok(/^Cloudflare WARP недоступен/.test(D.explain({ error: 'x', warp: true, steps: [{ name: 'h3', error: e }], log: 'Failed to connect tunnel: timeout: no recent network activity' }).reason));
+  assert.strictEqual(D.explain({ error: 'Что-то новое', log: '' }).reason, 'Что-то новое');
+  assert.strictEqual(D.lastSession('a\n===== 1\nb\n===== 2\nc\n\u001b[31mERROR\u001b[0m d'), '===== 2\nc\nERROR d');
+});
+
+Promise.all(pending).then(() => console.log(process.exitCode ? 'есть ошибки' : 'все тесты пройдены: ' + passed));

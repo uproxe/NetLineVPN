@@ -1,15 +1,22 @@
 /* NetLine VPN — интерфейс (общий для компьютера и Android) */
 (function () {
   'use strict';
-  const L = window.NLLinks, C = window.NLConfig, N = window.native;
+  const L = window.NLLinks, C = window.NLConfig, N = window.native, W = window.NLWarp, D = window.NLDiag;
   const $ = function (id) { return document.getElementById(id); };
   const SUB_UA = 'v2rayN/7.13.8 NetLineVPN/1.0';
   const SITE = 'https://github.com/uproxe/NetLineVPN';
 
-  const DEFAULT = { v: 1, settings: { mode: 'tun', ruDirect: true, autoConnect: false, autostart: false }, selected: null, subs: [], nodes: [] };
+  const DEFAULT = { v: 1, settings: { mode: 'tun', ruDirect: true, autoConnect: false, autostart: false }, selected: null, subs: [], nodes: [], warp: {} };
   const S = {
     state: null, platform: null, status: { state: 'off' }, view: 'home',
-    delays: {}, testing: false, prev: null, autoNow: '', busy: false, lastError: '', names: {}
+    delays: {}, testing: false, prev: null, autoNow: '', busy: false, lastError: '', names: {},
+    // подключение: номер попытки (отмена делает прежние недействительными), подсказка о текущем шаге, последняя неудача
+    connecting: false, attempt: 0, tryNote: '', lastFail: null
+  };
+  // встроенные варианты без своего сервера
+  const BUILTIN = {
+    warp: { badge: 'WARP', name: 'Cloudflare WARP', info: 'Бесплатно · заблокированные сайты, страна не меняется' },
+    dpi: { badge: 'DPI', name: 'Обход блокировок', info: 'Без сервера · YouTube и заблокированные сайты' }
   };
 
   // ───────── помощники ─────────
@@ -101,9 +108,10 @@
     });
   }
 
-  /** Что подключать: { nodes, auto, label } */
+  /** Что подключать: { nodes, auto, label } или { builtin: 'warp' | 'dpi', label } */
   function selection() {
     const sel = S.state.selected || {};
+    if (sel.builtin && BUILTIN[sel.builtin]) return { builtin: sel.builtin, nodes: [], auto: false, label: BUILTIN[sel.builtin].name };
     if (sel.auto) {
       const sub = findSub(sel.auto);
       if (sub && sub.nodes.length) return { nodes: sub.nodes, auto: true, label: 'Авто — ' + sub.name, sub: sub };
@@ -115,28 +123,45 @@
 
   // ───────── конфигурация ─────────
 
-  async function payload(nodes, auto, forceMode) {
+  /**
+   * Параметры подключения для программы. sel — из selection(); для WARP ещё variant: 'h3' | 'h2' | 'wg'
+   */
+  async function payload(sel) {
     const compiled = [], used = [];
-    nodes.forEach(function (n) {
-      try { compiled.push(L.compile(n.src)); used.push(n); } catch (e) { /* неподдерживаемый сервер пропускаем */ }
-    });
+    const warp = S.state.warp || {};
+    if (sel.builtin === 'warp') {
+      const acc = sel.variant === 'wg' ? warp.wg : warp.masque;
+      if (!acc) throw new Error('WARP ещё не зарегистрирован — подключитесь из окна программы');
+      compiled.push(W.node(sel.variant, acc)); used.push({ name: BUILTIN.warp.name });
+    } else if (sel.builtin === 'dpi') {
+      compiled.push(W.node('dpi')); used.push({ name: BUILTIN.dpi.name });
+    } else {
+      sel.nodes.forEach(function (n) {
+        try { compiled.push(L.compile(n.src)); used.push(n); } catch (e) { /* неподдерживаемый сервер пропускаем */ }
+      });
+    }
     if (!compiled.length) throw new Error('Этот сервер не поддерживается');
     const os = S.platform.os;
-    const mode = forceMode || (os === 'android' ? 'android' : S.state.settings.mode);
+    const mode = os === 'android' ? 'android' : S.state.settings.mode;
     const xc = C.xrayCount(compiled);
-    const ports = await N.call('free_ports', { count: 3 + xc });
+    // порты: Clash API, вход, проверка, WARP, Xray…
+    const ports = await N.call('free_ports', { count: 4 + xc });
     const secret = C.randomToken(16);
     const auth = { user: 'nl' + C.randomToken(4), pass: C.randomToken(16) };
-    const b = C.build({ nodes: compiled, auto: auto, mode: mode, os: os, ruDirect: S.state.settings.ruDirect,
-      rulesDir: S.platform.rulesDir, ports: { clash: ports[0], inbound: mode === 'proxy' ? C.PROXY_PORT : ports[1], check: ports[2], xray: ports.slice(3) },
+    const b = C.build({ nodes: compiled, auto: sel.auto, mode: mode, os: os, ruDirect: S.state.settings.ruDirect,
+      rulesDir: S.platform.rulesDir,
+      ports: { clash: ports[0], inbound: mode === 'proxy' ? C.PROXY_PORT : ports[1], check: ports[2], warp: ports[3], xray: ports.slice(4) },
       secret: secret, auth: auth });
     const names = {};
     Object.keys(b.tags).forEach(function (t) { names[t] = used[b.tags[t]].name; });
     return {
       mode: mode, singbox: JSON.stringify(b.singbox), xray: b.xray ? JSON.stringify(b.xray) : null,
+      warp: b.warp ? { config: JSON.stringify(warp.masque), port: b.warp.port, http2: b.warp.http2 } : null,
       clashPort: ports[0], clashSecret: secret, proxyPort: C.PROXY_PORT,
       socksPort: ports[1], socksUser: auth.user, socksPass: auth.pass, checkPort: ports[2],
-      label: auto ? 'Авто' : used[0].name, names: names, autoConnect: !!S.state.settings.autoConnect,
+      // WARP пробует несколько способов: на каждый — меньше времени
+      checkTimeout: sel.builtin === 'warp' ? 15000 : 20000,
+      label: sel.auto ? 'Авто' : used[0].name, names: names, autoConnect: !!S.state.settings.autoConnect,
       tags: b.tags
     };
   }
@@ -149,9 +174,13 @@
       const sel = selection();
       try {
         if (!sel) { await N.call('set_ready', { ready: null }); return; }
-        const p = await payload(sel.nodes, sel.auto);
+        if (sel.builtin === 'warp') sel.variant = (S.state.warp && S.state.warp.lastOk) || 'h3';
+        const p = await payload(sel);
         await N.call('set_ready', { ready: p });
-      } catch (e) { /* не страшно: подключиться можно из окна */ }
+      } catch (e) {
+        // WARP ещё не зарегистрирован и т. п.: из трея откроется окно
+        N.call('set_ready', { ready: null }).catch(function () {});
+      }
     }, 400);
   }
 
@@ -160,33 +189,183 @@
   async function connect() {
     const sel = selection();
     if (!sel) { go('servers'); openAdd(); return; }
-    S.busy = true;
+    if (sel.builtin === 'warp' && !(S.state.warp && S.state.warp.accepted)) { warpConsent('Подключить', connect); return; }
+    const my = ++S.attempt;
+    S.connecting = true;
     S.lastError = '';
+    S.lastFail = null;
+    S.tryNote = '';
     setStatus({ state: 'connecting' });
     try {
-      const p = await payload(sel.nodes, sel.auto);
-      S.names = p.names;
-      await N.call('connect', p);
+      if (sel.builtin === 'warp') await connectWarp(my);
+      else {
+        const p = await payload(sel);
+        S.names = p.names;
+        await N.call('connect', p);
+      }
     } catch (e) {
-      if (!/отмен/i.test(e.message)) toast(e.message, true);
-      S.lastError = e.message;
+      if (my === S.attempt && !/отмен/i.test(e.message)) failed(e, sel);
     }
+    if (my === S.attempt) { S.connecting = false; S.tryNote = ''; }
+    poll();
+  }
+
+  /** Запомнить неудачу: её причину можно посмотреть по кнопке «Почему?» */
+  function failed(e, sel) {
+    S.lastError = e.message;
+    S.lastFail = { at: Date.now(), label: sel.label, error: e.message, steps: e.steps || null, warp: sel.builtin === 'warp' };
+    // на главном экране причина и так видна под кнопкой
+    if (S.view !== 'home') toast(e.message, true);
+  }
+
+  /** Отменить подключение, которое ещё идёт */
+  async function cancel() {
+    S.attempt++;
+    S.connecting = false;
+    S.tryNote = '';
+    S.busy = true;
+    $('state-sub').textContent = 'Отменяем…';
+    try { await N.call('disconnect'); } catch (e) { /* всё равно отключено */ }
     S.busy = false;
+    setStatus({ state: 'off' });
     poll();
   }
 
   async function disconnect() {
     S.busy = true;
+    S.lastFail = null;
+    S.lastError = '';
     try { await N.call('disconnect'); } catch (e) { toast(e.message, true); }
     setStatus({ state: 'off' });
     S.busy = false;
   }
 
   async function toggle() {
-    if (S.busy) return;
     const st = S.status.state;
-    if (st === 'on' || st === 'connecting') { await disconnect(); poll(); return; }
+    if (S.connecting || st === 'connecting') { await cancel(); return; }
+    if (S.busy) return;
+    if (st === 'on') { await disconnect(); poll(); return; }
     await connect();
+  }
+
+  // ───────── Cloudflare WARP ─────────
+
+  /** Подключить WARP: перебираем способы, начиная с того, что сработал в прошлый раз */
+  async function connectWarp(my) {
+    const w = S.state.warp;
+    const order = W.order(w.lastOk);
+    const steps = [];
+    for (let i = 0; i < order.length; i++) {
+      const v = order[i];
+      if (my !== S.attempt) return;
+      const note = 'WARP: пробуем ' + W.TITLES[v] + ' — способ ' + (i + 1) + ' из ' + order.length;
+      try {
+        await warpAccount(v === 'wg' ? 'wg' : 'masque', my, note);
+        if (my !== S.attempt) return;
+        S.tryNote = note;
+        setStatus(S.status);
+        const p = await payload({ builtin: 'warp', variant: v, nodes: [], auto: false, label: BUILTIN.warp.name });
+        S.names = p.names;
+        await N.call('connect', p);
+        if (w.lastOk !== v) { w.lastOk = v; save(); }
+        return;
+      } catch (e) {
+        if (my !== S.attempt || /отмен/i.test(e.message)) throw e;
+        steps.push({ name: W.TITLES[v], error: e.message });
+        // регистрация не прошла — другие способы тоже не помогут
+        if (/cloudflare/i.test(e.message) && /регистр|устройств/i.test(e.message)) { e.steps = steps; throw e; }
+      }
+    }
+    const err = new Error('Cloudflare WARP недоступен: не сработал ни один из ' + order.length + ' способов подключения');
+    err.steps = steps;
+    throw err;
+  }
+
+  /** Учётная запись WARP: регистрируем один раз и храним */
+  async function warpAccount(kind, my, note) {
+    const w = S.state.warp;
+    if (w[kind]) return;
+    S.tryNote = 'WARP: регистрируем устройство в Cloudflare';
+    setStatus(S.status);
+    let bypass = null;
+    const http = async function (req) {
+      if (my !== S.attempt) throw new Error('Подключение отменено');
+      const args = { url: req.url, method: req.method, headers: req.headers, body: req.body, timeout: 15000 };
+      if (bypass) args.proxy = bypass;
+      try { return await N.call('fetch_url', args); } catch (e) {
+        if (bypass || my !== S.attempt) throw e;
+        // сайт регистрации мог быть заблокирован: повторяем через временный «обход блокировок»
+        bypass = await startBypass().catch(function () { throw e; });
+        args.proxy = bypass;
+        return await N.call('fetch_url', args);
+      }
+    };
+    try {
+      w[kind] = await W.register(kind, http);
+      save();
+    } catch (e) {
+      if (/отмен/i.test(e.message)) throw e;
+      if (!/cloudflare/i.test(e.message)) throw new Error('Не удалось зарегистрировать устройство в Cloudflare WARP: ' + e.message);
+      throw e;
+    } finally {
+      if (bypass) N.call('test_stop').catch(function () {});
+      S.tryNote = note;
+    }
+  }
+
+  /** Временный локальный прокси с обходом блокировок (тот же механизм, что у проверки задержки) */
+  async function startBypass() {
+    const ports = await N.call('free_ports', { count: 2 });
+    const cfg = C.bypassConfig({ port: ports[0], clash: ports[1], secret: C.randomToken(16), os: S.platform.os });
+    await N.call('test_start', { singbox: JSON.stringify(cfg), xray: null, clashPort: ports[1] });
+    return 'http://127.0.0.1:' + ports[0];
+  }
+
+  /** Первый выбор WARP: что это и условия Cloudflare. after — что сделать после согласия */
+  function warpConsent(okLabel, after) {
+    sheet('<h2>Cloudflare WARP</h2>' +
+      '<p>Бесплатная сеть Cloudflare: открывает заблокированные сайты без своего VPN-сервера. Регистрация анонимная, ничего вводить не нужно.</p>' +
+      '<ul class="hints"><li>Страна остаётся вашей: сервисы, которые сами не работают в России (ChatGPT, Spotify и др.), так не откроются — для них нужен свой сервер.</li>' +
+      '<li>Трафик идёт через Cloudflare. Российские сайты — напрямую, если это включено в настройках.</li>' +
+      '<li>У некоторых провайдеров WARP заблокирован — тогда программа скажет об этом.</li></ul>' +
+      '<p class="small">Подключаясь, вы принимаете <button class="inline-link" id="wc-terms">условия Cloudflare</button>.</p>' +
+      '<div class="actions"><button class="btn grow1" data-close>Отмена</button><button class="btn primary grow1" id="wc-ok">' + esc(okLabel) + '</button></div>', function () {
+      $('wc-terms').onclick = function () { N.call('open_url', { url: W.TERMS }).catch(function () { window.open(W.TERMS, '_blank'); }); };
+      $('wc-ok').onclick = function () {
+        S.state.warp.accepted = true;
+        save();
+        closeSheet();
+        after();
+      };
+    });
+  }
+
+  // ───────── почему не подключилось ─────────
+
+  async function openWhy() {
+    const st = S.status || {};
+    const f = S.lastFail || { at: Date.now(), label: (selection() || {}).label || '', error: st.error || S.lastError || 'Не удалось подключиться' };
+    let log = '';
+    try { log = D.lastSession(await N.call('log_tail'), 60); } catch (e) { log = ''; }
+    const d = D.explain({ error: f.error, log: log, warp: f.warp, steps: f.steps });
+    const when = new Date(f.at).toLocaleTimeString('ru-RU', { hour: '2-digit', minute: '2-digit' });
+    const steps = (f.steps || []).map(function (x) { return '<li><b>' + esc(x.name) + ':</b> ' + esc(x.error) + '</li>'; }).join('');
+    const report = 'NetLine VPN ' + (S.platform.version || '') + ' · ' + S.platform.os + ' · режим ' + (S.platform.os === 'android' ? 'VPN' : S.state.settings.mode) + '\n' +
+      'Сервер: ' + f.label + '\nПричина: ' + d.reason + '\nСообщение: ' + f.error + '\n' +
+      (f.steps || []).map(function (x) { return '— ' + x.name + ': ' + x.error; }).join('\n') + '\n\nЖурнал:\n' + (log || '—');
+    sheet('<h2>Почему не удалось подключиться</h2>' +
+      '<div class="why-reason">' + esc(d.reason) + '</div>' +
+      '<p class="small">' + nameHtml(f.label) + ' · ' + esc(when) + '</p>' +
+      (d.reason !== f.error ? '<p class="small why-msg">' + esc(f.error) + '</p>' : '') +
+      (steps ? '<ul class="steps small">' + steps + '</ul>' : '') +
+      '<div class="why-title">Что можно сделать</div><ul class="hints">' + d.hints.map(function (h) { return '<li>' + esc(h) + '</li>'; }).join('') + '</ul>' +
+      '<details class="why-log"><summary>Подробности для специалиста</summary><pre class="log">' + esc(log || 'Журнал пуст') + '</pre></details>' +
+      '<div class="actions"><button class="btn" id="why-copy">Скопировать отчёт</button><button class="btn" id="why-other">Другой сервер</button>' +
+      '<button class="btn primary grow1" id="why-retry">Повторить</button></div>', function () {
+      $('why-copy').onclick = function () { copy(report); };
+      $('why-other').onclick = function () { closeSheet(); go('servers'); };
+      $('why-retry').onclick = function () { closeSheet(); connect(); };
+    });
   }
 
   /** Переподключиться с новыми настройками (если было подключено) */
@@ -207,20 +386,30 @@
   }
 
   function setStatus(st) {
-    const old = S.status.state;
+    const old = S.shown;
     S.status = st;
-    const s = st.state || 'off';
+    let s = st.state || 'off';
+    // между попытками (WARP) и пока идёт регистрация программа ещё «не подключается» — показываем подключение
+    if (S.connecting && s !== 'on') s = 'connecting';
+    if (s === 'on') { S.lastError = ''; S.lastFail = null; }
+    S.shown = s;
     document.body.className = document.body.className.replace(/\bst-\w+/g, '').trim() + ' st-' + s;
     const power = $('power');
     let title = 'Не подключено', sub = 'Нажмите, чтобы подключиться';
-    if (s === 'connecting' && st.stage === 'check') { title = 'Подключение…'; sub = 'Проверяем, что сервер пропускает трафик'; }
-    else if (s === 'connecting') { title = 'Подключение…'; sub = S.platform && S.platform.os === 'macos' && S.state.settings.mode === 'tun' ? 'Может понадобиться пароль администратора' : ''; }
-    else if (s === 'on') { title = 'Подключено'; sub = st.since ? duration(Date.now() - st.since) : ''; }
-    else if (s === 'error') { title = 'Ошибка'; sub = st.error || 'Не удалось подключиться'; }
-    else if (S.lastError) { sub = S.lastError; }
+    if (s === 'connecting') {
+      title = 'Подключение…';
+      if (S.tryNote) sub = S.tryNote;
+      else if (st.stage === 'check') sub = 'Проверяем, что сервер пропускает трафик';
+      else sub = S.platform && S.platform.os === 'macos' && S.state.settings.mode === 'tun' ? 'Может понадобиться пароль администратора' : '';
+    } else if (s === 'on') { title = 'Подключено'; sub = st.since ? duration(Date.now() - st.since) : ''; }
+    else if (s === 'error') { title = 'Не удалось подключиться'; sub = S.lastError || st.error || 'Ошибка подключения'; }
+    else if (S.lastError) { title = 'Не удалось подключиться'; sub = S.lastError; }
     $('state').textContent = title;
     $('state-sub').textContent = sub;
-    power.setAttribute('aria-label', s === 'on' || s === 'connecting' ? 'Отключить' : 'Подключить');
+    document.body.classList.toggle('failed', s === 'error' || (s === 'off' && !!S.lastError));
+    $('btn-cancel').classList.toggle('hidden', s !== 'connecting');
+    $('btn-why').classList.toggle('hidden', !(s === 'error' || (s === 'off' && S.lastError)));
+    power.setAttribute('aria-label', s === 'connecting' ? 'Отменить подключение' : s === 'on' ? 'Отключить' : 'Подключить');
 
     // скорость
     const now = Date.now();
@@ -244,7 +433,11 @@
       } else { g.classList.add('hidden'); g.innerHTML = ''; }
     }
 
-    if (s === 'error' && old !== 'error' && st.error) toast(st.error, true);
+    // ошибка после того, как всё работало (ядро упало и т. п.) — подключение из окна уже показало свою
+    if (s === 'error' && old === 'on' && st.error) {
+      S.lastFail = { at: now, label: (selection() || {}).label || '', error: st.error };
+      toast(st.error, true);
+    }
     if (s === 'on' && st.clashPort && now - nowTimer > 5000) { nowTimer = now; updateAutoNow(st); }
     if (s !== 'on') S.autoNow = '';
     if (old !== s) renderCurrent();
@@ -287,6 +480,13 @@
       $('cur-info').textContent = 'Ссылка, подписка, WireGuard или OpenVPN';
       return;
     }
+    if (sel.builtin) {
+      const b = BUILTIN[sel.builtin];
+      $('cur-badge').textContent = b.badge;
+      $('cur-name').textContent = b.name;
+      $('cur-info').textContent = b.info;
+      return;
+    }
     if (sel.auto) {
       $('cur-badge').textContent = 'АВТО';
       $('cur-name').innerHTML = nameHtml(sel.sub.name);
@@ -312,7 +512,7 @@
   function renderServers() {
     const sel = S.state.selected || {};
     const cur = selection();
-    const curId = cur && !cur.auto ? cur.node.id : null;
+    const curId = cur && cur.node ? cur.node.id : null;
     let h = '';
     S.state.subs.forEach(function (s) {
       let info = [];
@@ -337,9 +537,17 @@
       h += '</div>';
     }
     if (!h) {
-      h = '<div class="empty"><div class="title">Серверов пока нет</div><div class="small">Добавьте ссылку, подписку или файл WireGuard/OpenVPN</div>' +
+      h = '<div class="empty"><div class="title">Своих серверов пока нет</div><div class="small">Добавьте ссылку, подписку или файл WireGuard/OpenVPN — или попробуйте варианты ниже</div>' +
         '<button class="btn primary" id="empty-add">Добавить</button></div>';
     }
+    h += '<div class="group"><div class="group-title">Без своего сервера</div>';
+    Object.keys(BUILTIN).forEach(function (k) {
+      const b = BUILTIN[k];
+      h += '<div class="row node' + (sel.builtin === k ? ' active' : '') + '" data-builtin="' + k + '"><span class="sel"></span>' +
+        '<span class="badge">' + b.badge + '</span><span class="grow"><span class="title">' + esc(b.name) + '</span><span class="muted small">' + esc(b.info) + '</span></span>' +
+        '<button class="more" data-menu-builtin="' + k + '" aria-label="Подробнее">' + DOTS + '</button></div>';
+    });
+    h += '</div>';
     $('servers').innerHTML = h;
     $('btn-test').classList.toggle('busy', S.testing);
   }
@@ -617,6 +825,33 @@
     if (S.status.state === 'on') reconnectIfOn('Переключаемся на выбранный сервер');
   }
 
+  function selectBuiltin(k) {
+    if (k === 'warp' && !S.state.warp.accepted) { warpConsent('Выбрать', function () { selectBuiltin(k); }); return; }
+    S.state.selected = { builtin: k };
+    save(); renderServers(); renderCurrent();
+    if (S.status.state === 'on') reconnectIfOn('Переключаемся: ' + BUILTIN[k].name);
+  }
+
+  function builtinInfo(k) {
+    const w = S.state.warp || {};
+    const text = k === 'warp'
+      ? '<p>Бесплатная сеть Cloudflare. Открывает сайты, заблокированные в России, без своего VPN-сервера. Страна и часовой пояс для сайтов остаются российскими, поэтому сервисы, которые сами закрыты для России (ChatGPT, Spotify и др.), так не откроются.</p>' +
+        '<p>Программа пробует три способа: MASQUE через HTTP/3, через HTTP/2 и WireGuard с маскировкой — и запоминает тот, что сработал' +
+        (w.lastOk ? ' (сейчас: ' + esc(W.TITLES[w.lastOk]) + ')' : '') + '.</p>'
+      : '<p>Работает совсем без сервера: соединения идут напрямую, но начало защищённого соединения с заблокированными сайтами режется на части, чтобы фильтр провайдера не распознал адрес. Помогает с замедлением YouTube и частью заблокированных сайтов.</p>' +
+        '<p>Не помогает, если сайт заблокирован по IP-адресу или провайдер использует более сложную фильтрацию. IP-адрес и страна не меняются.</p>';
+    const reset = k === 'warp' && (w.masque || w.wg);
+    sheet('<h2>' + esc(BUILTIN[k].name) + '</h2>' + text +
+      '<div class="actions">' + (reset ? '<button class="btn" id="bi-reset">Новая регистрация</button>' : '') +
+      '<button class="btn primary grow1" data-close>Понятно</button></div>', function () {
+      if (reset) $('bi-reset').onclick = function () {
+        delete w.masque; delete w.wg; delete w.lastOk;
+        save(); closeSheet();
+        toast('При следующем подключении устройство зарегистрируется заново');
+      };
+    });
+  }
+
   function nodeMenu(id) {
     const n = findNode(id);
     if (!n) return;
@@ -657,13 +892,17 @@
 
   function bind() {
     $('power').onclick = toggle;
+    $('btn-cancel').onclick = function () { cancel(); };
+    $('btn-why').onclick = openWhy;
     document.addEventListener('click', function (e) {
-      const t = e.target.closest('[data-go],[data-node],[data-auto],[data-menu-node],[data-menu-sub],[data-close],#empty-add');
+      const t = e.target.closest('[data-go],[data-node],[data-auto],[data-builtin],[data-menu-node],[data-menu-sub],[data-menu-builtin],[data-close],#empty-add');
       if (!t) return;
       if (t.dataset.close !== undefined) { closeSheet(); return; }
       if (t.id === 'empty-add') { openAdd(); return; }
       if (t.dataset.menuNode) { e.stopPropagation(); nodeMenu(t.dataset.menuNode); return; }
       if (t.dataset.menuSub) { e.stopPropagation(); subMenu(t.dataset.menuSub); return; }
+      if (t.dataset.menuBuiltin) { e.stopPropagation(); builtinInfo(t.dataset.menuBuiltin); return; }
+      if (t.dataset.builtin) { selectBuiltin(t.dataset.builtin); return; }
       if (t.dataset.go) { go(t.dataset.go); return; }
       if (t.dataset.node) { selectNode(t.dataset.node); return; }
       if (t.dataset.auto) {
@@ -733,6 +972,7 @@
     try { const raw = await N.call('load_state'); saved = raw ? JSON.parse(raw) : null; } catch (e) { saved = null; }
     S.state = Object.assign({}, DEFAULT, saved || {});
     S.state.settings = Object.assign({}, DEFAULT.settings, (saved && saved.settings) || {});
+    S.state.warp = Object.assign({}, (saved && saved.warp) || {});
     if (S.platform.os === 'android') S.state.settings.mode = 'tun';
     if (typeof S.platform.autostart === 'boolean') S.state.settings.autostart = S.platform.autostart;
     go('home');

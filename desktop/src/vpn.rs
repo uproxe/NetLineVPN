@@ -86,6 +86,9 @@ fn explain(log: &str) -> String {
     if low.contains("operation not permitted") || low.contains("permission denied") || low.contains("access is denied") {
         return "Нет прав на создание VPN-подключения. Переустановите программу или выберите режим «Прокси»".into();
     }
+    if low.contains("config not loaded") || low.contains("failed to parse private key") || low.contains("failed to decode endpoint public key") {
+        return "Ядро WARP не приняло настройки регистрации. Откройте «Серверы» → Cloudflare WARP → «Новая регистрация»".into();
+    }
     if last.is_empty() {
         return "Ядро VPN неожиданно завершилось".into();
     }
@@ -199,7 +202,9 @@ fn spawn_impl(name: &'static str, exe: &Path, args: &[String], log: &Path, run_d
     use std::os::windows::process::CommandExt;
     let out = OpenOptions::new().create(true).append(true).open(log).map_err(|e| e.to_string())?;
     let err = out.try_clone().map_err(|e| e.to_string())?;
-    let child = Command::new(exe)
+    let mut cmd = Command::new(exe);
+    clean_env(&mut cmd);
+    let child = cmd
         .args(args)
         .current_dir(run_dir)
         .stdin(Stdio::null())
@@ -249,6 +254,7 @@ fn spawn_impl(name: &'static str, exe: &Path, args: &[String], log: &Path, run_d
             c
         }
     };
+    clean_env(&mut cmd);
     let errlog = OpenOptions::new().create(true).append(true).open(log).map_err(|e| e.to_string())?;
     let child = cmd
         .current_dir(run_dir)
@@ -258,6 +264,13 @@ fn spawn_impl(name: &'static str, exe: &Path, args: &[String], log: &Path, run_d
         .spawn()
         .map_err(|e| format!("Не удалось запустить ядро VPN ({name}): {e}"))?;
     Ok(Proc { name, child, stop_file: Some(stop) })
+}
+
+/// Ядра не должны ходить через чужой прокси из переменных окружения (ядро WARP их учитывает)
+fn clean_env(cmd: &mut Command) {
+    for k in ["HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "http_proxy", "https_proxy", "all_proxy", "NO_PROXY", "no_proxy"] {
+        cmd.env_remove(k);
+    }
 }
 
 fn port_open(port: u16) -> bool {
@@ -332,6 +345,16 @@ pub struct Request {
     pub check_port: u16,
     pub check_user: String,
     pub check_pass: String,
+    /// сколько ждать проверки, мс
+    pub check_timeout: u64,
+    /// Cloudflare WARP (MASQUE): настройки регистрации, порт локального SOCKS5, HTTP/2 вместо HTTP/3
+    pub warp: Option<Warp>,
+}
+
+pub struct Warp {
+    pub config: String,
+    pub port: u16,
+    pub http2: bool,
 }
 
 impl Request {
@@ -349,6 +372,12 @@ impl Request {
             check_port: n("checkPort"),
             check_user: s("socksUser").unwrap_or_default(),
             check_pass: s("socksPass").unwrap_or_default(),
+            check_timeout: v.get("checkTimeout").and_then(|x| x.as_u64()).unwrap_or(20_000).clamp(5_000, 60_000),
+            warp: v.get("warp").filter(|w| w.is_object()).and_then(|w| {
+                let config = w.get("config").and_then(|x| x.as_str())?.to_string();
+                let port = w.get("port").and_then(|x| x.as_u64())? as u16;
+                Some(Warp { config, port, http2: w.get("http2").and_then(|x| x.as_bool()).unwrap_or(false) })
+            }),
         })
     }
 }
@@ -562,13 +591,38 @@ impl Core {
 
         let sb_cfg = self.run_dir.join(format!("singbox-{gen}.json"));
         let x_cfg = self.run_dir.join(format!("xray-{gen}.json"));
+        let w_cfg = self.run_dir.join(format!("warp-{gen}.json"));
         let cleanup = || {
             let _ = fs::remove_file(&sb_cfg);
             let _ = fs::remove_file(&x_cfg);
+            let _ = fs::remove_file(&w_cfg);
         };
         write_private(&sb_cfg, req.singbox.as_bytes()).map_err(|e| format!("Не удалось записать настройки: {e}"))?;
 
         let result = (|| -> Result<(), String> {
+            // 0. WARP (MASQUE): локальный SOCKS5 с паролем, к нему подключается sing-box
+            if let Some(w) = &req.warp {
+                write_private(&w_cfg, w.config.as_bytes()).map_err(|e| e.to_string())?;
+                let mut args: Vec<String> = vec![
+                    "-c".into(),
+                    w_cfg.to_string_lossy().into_owned(),
+                    "socks".into(),
+                    "-b".into(),
+                    "127.0.0.1".into(),
+                    "-p".into(),
+                    w.port.to_string(),
+                    "-u".into(),
+                    req.check_user.clone(),
+                    "-w".into(),
+                    req.check_pass.clone(),
+                ];
+                if w.http2 {
+                    args.push("--http2".into());
+                }
+                let p = Proc::spawn("warp", &core_path("netline-warp"), &args, &self.log, &self.run_dir, Priv::None)?;
+                self.add(gen, p)?;
+                self.wait_ports(gen, &[w.port], 8)?;
+            }
             // 1. Xray (если сервер требует его возможностей)
             if let Some(x) = &req.xray {
                 write_private(&x_cfg, x.as_bytes()).map_err(|e| e.to_string())?;
@@ -576,17 +630,7 @@ impl Core {
                 let args = vec!["run".into(), "-c".into(), x_cfg.to_string_lossy().into_owned()];
                 let p = Proc::spawn("helper", &exe, &args, &self.log, &self.run_dir, Priv::None)?;
                 self.add(gen, p)?;
-                let ports = xray_ports(x);
-                let t = Instant::now();
-                while t.elapsed() < Duration::from_secs(8) {
-                    if ports.iter().all(|&p| port_open(p)) {
-                        break;
-                    }
-                    if !self.all_alive(gen) {
-                        return Err(explain(&log_tail(&self.log, 30)));
-                    }
-                    thread::sleep(Duration::from_millis(100));
-                }
+                self.wait_ports(gen, &xray_ports(x), 8)?;
             }
             // 2. sing-box
             let exe = core_path("netline-core");
@@ -640,6 +684,24 @@ impl Core {
         result
     }
 
+    /// Ждать, пока вспомогательное ядро откроет порты
+    fn wait_ports(&self, gen: u64, ports: &[u16], secs: u64) -> Result<(), String> {
+        let t = Instant::now();
+        while t.elapsed() < Duration::from_secs(secs) {
+            if ports.iter().all(|&p| port_open(p)) {
+                return Ok(());
+            }
+            if !self.all_alive(gen) {
+                if self.inner.lock().unwrap().gen != gen {
+                    return Err("Подключение отменено".into());
+                }
+                return Err(explain(&log_tail(&self.log, 30)));
+            }
+            thread::sleep(Duration::from_millis(100));
+        }
+        Ok(())
+    }
+
     /// Проверить, что через сервер действительно идёт трафик, и узнать внешний IP и страну
     fn verify(&self, gen: u64, req: &Request) -> Result<(), String> {
         if req.check_port == 0 {
@@ -653,7 +715,7 @@ impl Core {
             i.stage = "check";
         }
         self.notify();
-        let deadline = Instant::now() + Duration::from_secs(25);
+        let deadline = Instant::now() + Duration::from_millis(req.check_timeout);
         let mut last = String::new();
         while Instant::now() < deadline {
             if self.inner.lock().unwrap().gen != gen {
@@ -681,7 +743,7 @@ impl Core {
         if let Ok(mut f) = OpenOptions::new().create(true).append(true).open(&self.log) {
             let _ = writeln!(f, "проверка не пройдена: {last}");
         }
-        Err("Сервер не пропускает трафик — интернет через него не работает. Проверьте ссылку или выберите другой сервер (подробности — в журнале)".into())
+        Err("Сервер не пропускает трафик — интернет через него не работает".into())
     }
 
     fn add(&self, gen: u64, p: Proc) -> Result<(), String> {
@@ -720,6 +782,9 @@ impl Core {
                 let mut msg = explain(&tail);
                 if msg == "Ядро VPN неожиданно завершилось" && name == "helper" {
                     msg = "Вспомогательное ядро VPN неожиданно завершилось".into();
+                }
+                if msg == "Ядро VPN неожиданно завершилось" && name == "warp" {
+                    msg = "Ядро WARP неожиданно завершилось".into();
                 }
                 me.fail(gen, msg);
                 return;

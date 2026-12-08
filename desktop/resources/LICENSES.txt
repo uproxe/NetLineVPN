@@ -8,12 +8,21 @@ sing-box — GPL-3.0-or-later
 Xray-core — MPL-2.0
   https://github.com/XTLS/Xray-core
 
+usque (ядро netline-warp, Cloudflare WARP через MASQUE) — MIT
+  https://github.com/Diniboy1123/usque
+
 hev-socks5-tunnel (только Android) — MIT
   https://github.com/heiher/hev-socks5-tunnel
 
 Списки сайтов и адресов России (geoip-ru, geosite-category-ru) — проекты
   https://github.com/SagerNet/sing-geoip (GPL-3.0) и https://github.com/SagerNet/sing-geosite (GPL-3.0),
   данные v2fly/domain-list-community (MIT) и MaxMind GeoLite2 (CC BY-SA 4.0).
+
+Списки заблокированных в России сайтов и YouTube (geosite-ru-blocked, geosite-youtube) — GPL-3.0
+  https://github.com/runetfreedom/russia-v2ray-rules-dat (данные antifilter.download и re:filter)
+
+Cloudflare WARP — сервис Cloudflare, Inc. NetLine VPN с Cloudflare не связан; при подключении к WARP
+действуют условия Cloudflare: https://www.cloudflare.com/application/terms/
 
 Исходный код этих программ доступен по ссылкам выше. NetLine VPN запускает их
 как отдельные процессы и не изменяет.

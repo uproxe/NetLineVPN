@@ -13,7 +13,9 @@
 
   const TEST_URL = 'https://www.gstatic.com/generate_204';
   const PROXY_PORT = 10808;
-  const CORE_NAMES = ['netline-helper', 'netline-helper.exe', 'netline-core', 'netline-core.exe'];
+  const CORE_NAMES = ['netline-helper', 'netline-helper.exe', 'netline-core', 'netline-core.exe', 'netline-warp', 'netline-warp.exe'];
+  // списки для «Обхода блокировок» (runetfreedom/russia-v2ray-rules-dat)
+  const DPI_LISTS = { 'ru-blocked': 'geosite-ru-blocked.srs', 'youtube': 'geosite-youtube.srs' };
   const RU_SUFFIX = ['.ru', '.su', '.xn--p1ai', '.xn--d1acj3b', '.xn--80asehdb', '.xn--80aswg', '.xn--c1avg', '.xn--80adxhks'];
 
   // uTLS sing-box понимает те же имена, что и Xray; неизвестное — как Chrome
@@ -151,8 +153,11 @@
 
   /**
    * Как запускать сервер: { kind: 'sb', outbound } | { kind: 'ep', endpoint } | { kind: 'xray', outbounds, main }
+   * | { kind: 'warp', http2 } (WARP через ядро netline-warp) | { kind: 'dpi' } (без сервера, обход блокировок)
    */
   function plan(c) {
+    if (c.dpi) return { kind: 'dpi' };
+    if (c.warp) return { kind: 'warp', http2: !!c.warp.http2 };
     if (c.spec) {
       const sb = specToSingbox(c.spec);
       if (sb) return { kind: 'sb', outbound: sb };
@@ -214,14 +219,22 @@
     const auth = o.auth;
     const outbounds = [], endpoints = [], chains = [], tags = {}, hosts = [];
     const single = nodes.length === 1 || !o.auto;
-    let xi = 0;
+    const dpi = nodes.length === 1 && plan(nodes[0]).kind === 'dpi';
+    let xi = 0, warp = null;
 
     nodes.forEach(function (c, i) {
       const tag = single && o.mode !== 'test' ? 'proxy' : 'n' + i;
       tags[tag] = i;
       if (c.host && !isIP(c.host) && hosts.indexOf(c.host) < 0) hosts.push(c.host);
       const p = plan(c);
-      if (p.kind === 'sb') outbounds.push(Object.assign({ tag: tag }, p.outbound));
+      if (p.kind === 'dpi') {
+        if (!dpi) throw new Error('«Обход блокировок» не сочетается с другими серверами');
+      } else if (p.kind === 'warp') {
+        if (warp || !(o.ports.warp > 0)) throw new Error('Нет свободного порта для WARP');
+        warp = { port: o.ports.warp, http2: p.http2 };
+        outbounds.push({ tag: tag, type: 'socks', server: '127.0.0.1', server_port: o.ports.warp, version: '5',
+          username: auth.user, password: auth.pass });
+      } else if (p.kind === 'sb') outbounds.push(Object.assign({ tag: tag }, p.outbound));
       else if (p.kind === 'ep') endpoints.push(Object.assign({ tag: tag }, p.endpoint));
       else {
         const port = (o.ports.xray || [])[xi++];
@@ -232,27 +245,32 @@
       }
     });
 
-    if (!single && o.mode !== 'test') {
+    if (!single && o.mode !== 'test' && !dpi) {
       outbounds.push({ type: 'urltest', tag: 'proxy', outbounds: Object.keys(tags), url: TEST_URL,
         interval: '3m', tolerance: 80, idle_timeout: '30m' });
     }
     outbounds.push({ type: 'direct', tag: 'direct' });
 
     const desktop = o.os !== 'android';
-    const ru = !!(o.ruDirect && o.rulesDir);
-    const proxyTag = o.mode === 'test' ? Object.keys(tags)[0] : 'proxy';
+    const rulesDir = o.rulesDir ? String(o.rulesDir).replace(/[\\\/]+$/, '') : '';
+    const ru = !!(o.ruDirect && rulesDir) && !dpi;
+    const proxyTag = dpi ? 'direct' : o.mode === 'test' ? Object.keys(tags)[0] : 'proxy';
+    // «Обход блокировок»: какие соединения резать (по спискам, а без них — весь HTTPS)
+    const dpiMatch = rulesDir ? { rule_set: Object.keys(DPI_LISTS) } : { port: [443] };
 
-    // DNS: сайты — через сервер (DoH), адреса самих серверов и российские сайты — напрямую
+    // DNS: сайты — через сервер (DoH), адреса самих серверов и российские сайты — напрямую.
+    // Без сервера: заблокированные сайты — через DoH (провайдер не подменит ответ), остальные — обычный DNS
     const dnsRules = [];
     if (hosts.length) dnsRules.push({ domain: hosts, server: 'local' });
     if (ru) dnsRules.push({ rule_set: ['geosite-ru'], server: 'local' }, { domain_suffix: RU_SUFFIX, server: 'local' });
+    if (dpi && rulesDir) dnsRules.push({ rule_set: Object.keys(DPI_LISTS), server: 'remote' });
     const dns = {
       servers: [
-        { type: 'https', tag: 'remote', server: '1.1.1.1', detour: proxyTag },
+        dpi ? { type: 'https', tag: 'remote', server: '1.1.1.1' } : { type: 'https', tag: 'remote', server: '1.1.1.1', detour: proxyTag },
         { type: 'udp', tag: 'local', server: '77.88.8.8' }
       ],
       rules: dnsRules,
-      final: o.mode === 'test' ? 'local' : 'remote',
+      final: o.mode === 'test' || dpi ? 'local' : 'remote',
       strategy: 'ipv4_only'
     };
 
@@ -293,17 +311,24 @@
       }
       // WireGuard и OpenVPN работают с IP-адресами: имя сайта узнаём через сервер, чтобы не было утечки DNS
       if (o.mode === 'proxy' && endpoints.length) rules.push({ action: 'resolve', server: 'remote' });
+      if (dpi) {
+        // QUIC (HTTP/3) к заблокированным сайтам не пускаем: браузер перейдёт на TCP, а его начало режем на части
+        rules.push(Object.assign({ network: ['udp'], port: [443] }, dpiMatch, { action: 'reject' }));
+        rules.push(Object.assign({ network: ['tcp'] }, dpiMatch, { action: 'route-options', tls_fragment: true, tls_fragment_fallback_delay: '200ms' }));
+      }
     }
 
     const route = { rules: rules, final: proxyTag, default_domain_resolver: 'local' };
     if (desktop) route.auto_detect_interface = true;
+    const sets = [];
     if (ru) {
-      const dir = String(o.rulesDir).replace(/[\\\/]+$/, '');
-      route.rule_set = [
-        { type: 'local', tag: 'geoip-ru', format: 'binary', path: dir + '/geoip-ru.srs' },
-        { type: 'local', tag: 'geosite-ru', format: 'binary', path: dir + '/geosite-category-ru.srs' }
-      ];
+      sets.push({ type: 'local', tag: 'geoip-ru', format: 'binary', path: rulesDir + '/geoip-ru.srs' },
+        { type: 'local', tag: 'geosite-ru', format: 'binary', path: rulesDir + '/geosite-category-ru.srs' });
     }
+    if (dpi && rulesDir) {
+      Object.keys(DPI_LISTS).forEach(function (t) { sets.push({ type: 'local', tag: t, format: 'binary', path: rulesDir + '/' + DPI_LISTS[t] }); });
+    }
+    if (sets.length) route.rule_set = sets;
 
     const singbox = {
       log: { level: 'warn', timestamp: true },
@@ -315,7 +340,25 @@
     };
     if (endpoints.length) singbox.endpoints = endpoints;
 
-    return { singbox: singbox, xray: chains.length ? buildXray(chains, auth) : null, tags: tags };
+    return { singbox: singbox, xray: chains.length ? buildXray(chains, auth) : null, tags: tags, warp: warp };
+  }
+
+  /**
+   * Временный локальный прокси без сервера, который режет начало TLS на части. Нужен, чтобы
+   * зарегистрировать WARP, если сайт регистрации Cloudflare заблокирован провайдером.
+   */
+  function bypassConfig(o) {   // { port, clash, secret, os }
+    const route = { rules: [{ action: 'route-options', tls_fragment: true, tls_fragment_fallback_delay: '200ms' }], final: 'direct',
+      default_domain_resolver: 'system' };
+    if (o.os !== 'android') route.auto_detect_interface = true;
+    return {
+      log: { level: 'warn', timestamp: true },
+      dns: { servers: [{ type: 'local', tag: 'system' }], final: 'system' },
+      inbounds: [{ type: 'mixed', tag: 'mixed-in', listen: '127.0.0.1', listen_port: o.port }],
+      outbounds: [{ type: 'direct', tag: 'direct' }],
+      route: route,
+      experimental: { clash_api: { external_controller: '127.0.0.1:' + o.clash, secret: o.secret } }
+    };
   }
 
   function randomToken(n) {
@@ -325,7 +368,7 @@
   }
 
   const api = { build: build, plan: plan, xrayCount: xrayCount, specToSingbox: specToSingbox, specToXray: specToXray,
-    randomToken: randomToken, TEST_URL: TEST_URL, PROXY_PORT: PROXY_PORT };
+    bypassConfig: bypassConfig, randomToken: randomToken, TEST_URL: TEST_URL, PROXY_PORT: PROXY_PORT, DPI_LISTS: DPI_LISTS };
   root.NLConfig = api;
   if (typeof module !== 'undefined' && module.exports) module.exports = api;
 })(typeof self !== 'undefined' ? self : this);

@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
-# Скачивает ядра VPN (sing-box, Xray) и списки российских сайтов для сборки.
+# Скачивает ядра VPN (sing-box, Xray, usque) и списки сайтов для сборки.
 #   bash tools/fetch-cores.sh windows-x64 | linux-x64 | macos-universal | android-arm64 | rules <папка>
 # Версии — в cores.env. Ядра кладутся туда, где их ждёт сборка (desktop/binaries, android/app/src/main/jniLibs)
-# под нейтральными именами: netline-core (sing-box) и netline-helper (Xray).
+# под нейтральными именами: netline-core (sing-box), netline-helper (Xray) и netline-warp (usque, Cloudflare WARP).
 set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/.." && pwd)"
 # shellcheck source=/dev/null
@@ -12,6 +12,7 @@ TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 SB="https://github.com/SagerNet/sing-box/releases/download/v$SING_BOX_VERSION"
 XR="https://github.com/XTLS/Xray-core/releases/download/v$XRAY_VERSION"
+UQ="https://github.com/Diniboy1123/usque/releases/download/v$USQUE_VERSION"
 BIN="$ROOT/desktop/binaries"
 
 dl() { echo "    $1"; curl -fsSL --retry 5 --retry-delay 3 -o "$2" "$1"; }
@@ -32,30 +33,49 @@ singbox() {   # <архив> <папка>
   case "$1" in *.zip) unzip -qo "$TMP/$1" -d "$2" ;; *) tar -xzf "$TMP/$1" -C "$2" ;; esac
 }
 
+# usque публикует общий файл checksums.txt
+usque() {   # <система_архитектура> <папка>
+  local f="usque_${USQUE_VERSION}_$1.zip"
+  dl "$UQ/$f" "$TMP/$f"
+  [ -s "$TMP/usque-sums.txt" ] || dl "$UQ/checksums.txt" "$TMP/usque-sums.txt"
+  want="$(grep " $f\$" "$TMP/usque-sums.txt" | awk '{print $1}')"
+  have="$( (sha256sum "$TMP/$f" 2>/dev/null || shasum -a 256 "$TMP/$f") | awk '{print $1}')"
+  [ -n "$want" ] && [ "$want" = "$have" ] || { echo "Контрольная сумма usque не совпала: $f"; exit 1; }
+  mkdir -p "$2"; unzip -qo "$TMP/$f" -d "$2"
+}
+
 rules() {   # <папка>
   mkdir -p "$1"
   dl https://raw.githubusercontent.com/SagerNet/sing-geoip/rule-set/geoip-ru.srs "$1/geoip-ru.srs"
   dl https://raw.githubusercontent.com/SagerNet/sing-geosite/rule-set/geosite-category-ru.srs "$1/geosite-category-ru.srs"
+  # для «Обхода блокировок»: заблокированные в России сайты и YouTube (обновляются каждые 6 часов)
+  local RF=https://raw.githubusercontent.com/runetfreedom/russia-v2ray-rules-dat/release/sing-box/rule-set-geosite
+  dl "$RF/geosite-ru-blocked.srs" "$1/geosite-ru-blocked.srs"
+  dl "$RF/geosite-youtube.srs" "$1/geosite-youtube.srs"
 }
 
-echo "==> Ядра для $TARGET: sing-box $SING_BOX_VERSION, Xray $XRAY_VERSION"
+echo "==> Ядра для $TARGET: sing-box $SING_BOX_VERSION, Xray $XRAY_VERSION, usque $USQUE_VERSION"
 case "$TARGET" in
   windows-x64)
     singbox "sing-box-$SING_BOX_VERSION-windows-amd64.zip" "$TMP/sb"
     xray Xray-windows-64.zip "$TMP/x"
+    usque windows_amd64 "$TMP/u"
     mkdir -p "$BIN" "$ROOT/desktop/resources"
     cp "$TMP"/sb/*/sing-box.exe "$BIN/netline-core-x86_64-pc-windows-msvc.exe"
     cp "$TMP"/sb/*/libcronet.dll "$ROOT/desktop/resources/libcronet.dll"
     cp "$TMP/x/xray.exe" "$BIN/netline-helper-x86_64-pc-windows-msvc.exe"
+    cp "$TMP/u/usque.exe" "$BIN/netline-warp-x86_64-pc-windows-msvc.exe"
     rules "$ROOT/desktop/resources/rules"
     ;;
   linux-x64)
     # musl: собрано статически, работает на любом дистрибутиве и умеет NaiveProxy без libcronet
     singbox "sing-box-$SING_BOX_VERSION-linux-amd64-musl.tar.gz" "$TMP/sb"
     xray Xray-linux-64.zip "$TMP/x"
+    usque linux_amd64 "$TMP/u"
     mkdir -p "$BIN"
     install -m 755 "$TMP"/sb/*/sing-box "$BIN/netline-core-x86_64-unknown-linux-gnu"
     install -m 755 "$TMP/x/xray" "$BIN/netline-helper-x86_64-unknown-linux-gnu"
+    install -m 755 "$TMP/u/usque" "$BIN/netline-warp-x86_64-unknown-linux-gnu"
     rules "$ROOT/desktop/resources/rules"
     ;;
   macos-universal)
@@ -63,9 +83,15 @@ case "$TARGET" in
     singbox "sing-box-$SING_BOX_VERSION-darwin-amd64.tar.gz" "$TMP/si"
     xray Xray-macos-arm64-v8a.zip "$TMP/xa"
     xray Xray-macos-64.zip "$TMP/xi"
+    usque darwin_arm64 "$TMP/ua"
+    usque darwin_amd64 "$TMP/ui"
     mkdir -p "$BIN"
-    for n in core helper; do
-      if [ $n = core ]; then A="$(echo "$TMP"/sa/*/sing-box)"; I="$(echo "$TMP"/si/*/sing-box)"; else A="$TMP/xa/xray"; I="$TMP/xi/xray"; fi
+    for n in core helper warp; do
+      case $n in
+        core) A="$(echo "$TMP"/sa/*/sing-box)"; I="$(echo "$TMP"/si/*/sing-box)" ;;
+        helper) A="$TMP/xa/xray"; I="$TMP/xi/xray" ;;
+        warp) A="$TMP/ua/usque"; I="$TMP/ui/usque" ;;
+      esac
       install -m 755 "$A" "$BIN/netline-$n-aarch64-apple-darwin"
       install -m 755 "$I" "$BIN/netline-$n-x86_64-apple-darwin"
       lipo -create "$A" "$I" -output "$BIN/netline-$n-universal-apple-darwin"
@@ -78,10 +104,12 @@ case "$TARGET" in
     LIBS="$ROOT/android/app/src/main/jniLibs/arm64-v8a"
     singbox "sing-box-$SING_BOX_VERSION-android-arm64.tar.gz" "$TMP/sb"
     xray Xray-android-arm64-v8a.zip "$TMP/x"
+    usque android_arm64 "$TMP/u"
     mkdir -p "$LIBS"
     # Android разрешает запускать программы только из папки библиотек, поэтому имена lib*.so
     install -m 755 "$TMP"/sb/*/sing-box "$LIBS/libnlcore.so"
     install -m 755 "$TMP/x/xray" "$LIBS/libnlhelper.so"
+    install -m 755 "$TMP/u/usque" "$LIBS/libnlwarp.so"
     rules "$ROOT/android/app/src/main/assets/rules"
     ;;
   rules)

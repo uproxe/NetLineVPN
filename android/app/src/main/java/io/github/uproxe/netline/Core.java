@@ -10,18 +10,23 @@ import java.net.ServerSocket;
 import java.net.Socket;
 import java.nio.charset.StandardCharsets;
 import java.util.ArrayDeque;
+import java.util.ArrayList;
+import java.util.Arrays;
+import java.util.List;
 
 /**
- * Одно ядро VPN: основное («core», sing-box) или вспомогательное («helper», Xray). Это обычные программы, они лежат в приложении как lib*.so
- * (так Android разрешает их запускать). Настройки передаются через stdin — ключи серверов
- * не попадают на диск. Последние строки вывода хранятся для журнала и сообщений об ошибках.
+ * Одно ядро VPN: основное («core», sing-box), вспомогательное («helper», Xray) или ядро WARP («warp», usque).
+ * Это обычные программы, они лежат в приложении как lib*.so (так Android разрешает их запускать).
+ * Настройки sing-box и Xray передаются через stdin — ключи серверов не попадают на диск; ядро WARP читает
+ * файл в личной папке приложения, он удаляется сразу после запуска. Последние строки вывода хранятся
+ * для журнала и сообщений об ошибках.
  */
 final class Core {
   interface ExitListener {
     void onExit(Core core);
   }
 
-  /** "core" или "helper" */
+  /** "core", "helper" или "warp" */
   final String name;
   private final Context context;
   private Process process;
@@ -36,19 +41,45 @@ final class Core {
 
   private File binary() {
     final String dir = context.getApplicationInfo().nativeLibraryDir;
-    return new File(dir, "core".equals(name) ? "libnlcore.so" : "libnlhelper.so");
+    return new File(dir, "core".equals(name) ? "libnlcore.so" : "warp".equals(name) ? "libnlwarp.so" : "libnlhelper.so");
   }
 
+  /** sing-box или Xray: настройки — через stdin */
   synchronized void start(String config, File workDir) throws Exception {
+    final File exe = binary();
+    final List<String> cmd =
+        "core".equals(name)
+            ? Arrays.asList(exe.getAbsolutePath(), "run", "-c", "stdin", "-D", workDir.getAbsolutePath())
+            : Arrays.asList(exe.getAbsolutePath(), "run", "-config", "stdin:");
+    launch(cmd, workDir, config);
+  }
+
+  /** Ядро WARP: локальный SOCKS5 с паролем на 127.0.0.1:port */
+  void startWarp(String config, File workDir, int port, String user, String pass, boolean http2) throws Exception {
+    workDir.mkdirs();
+    final File cfg = new File(workDir, "warp.json");
+    try (java.io.FileOutputStream out = new java.io.FileOutputStream(cfg)) {
+      out.write(config.getBytes(StandardCharsets.UTF_8));
+    }
+    final List<String> cmd = new ArrayList<>(Arrays.asList(binary().getAbsolutePath(), "-c", cfg.getAbsolutePath(), "socks",
+        "-b", "127.0.0.1", "-p", String.valueOf(port), "-u", user, "-w", pass));
+    if (http2) cmd.add("--http2");
+    try {
+      launch(cmd, workDir, null);
+      waitPort(port, 8000);
+    } finally {
+      // ядро прочитало настройки при запуске
+      cfg.delete();
+    }
+  }
+
+  private synchronized void launch(List<String> cmd, File workDir, String stdin) throws Exception {
     stop();
     stopping = false;
     final File exe = binary();
     if (!exe.exists()) throw new Exception("В этой сборке нет файла " + exe.getName());
     workDir.mkdirs();
-    final ProcessBuilder pb =
-        "core".equals(name)
-            ? new ProcessBuilder(exe.getAbsolutePath(), "run", "-c", "stdin", "-D", workDir.getAbsolutePath())
-            : new ProcessBuilder(exe.getAbsolutePath(), "run", "-config", "stdin:");
+    final ProcessBuilder pb = new ProcessBuilder(cmd);
     pb.directory(workDir);
     pb.redirectErrorStream(true);
     pb.environment().put("XRAY_LOCATION_ASSET", workDir.getAbsolutePath());
@@ -58,7 +89,7 @@ final class Core {
       tail.clear();
     }
     try (OutputStream in = p.getOutputStream()) {
-      in.write(config.getBytes(StandardCharsets.UTF_8));
+      if (stdin != null) in.write(stdin.getBytes(StandardCharsets.UTF_8));
     }
     final Thread reader =
         new Thread(
@@ -138,13 +169,16 @@ final class Core {
   }
 
   static String title(String name) {
-    return "core".equals(name) ? "Ядро VPN" : "Вспомогательное ядро VPN";
+    return "core".equals(name) ? "Ядро VPN" : "warp".equals(name) ? "Ядро WARP" : "Вспомогательное ядро VPN";
   }
 
   /** Понятная причина ошибки по выводу ядра */
   static String explain(String name, String log) {
     final String low = log.toLowerCase();
     if (low.contains("address already in use")) return "Порт занят: возможно, запущен другой VPN-клиент";
+    if (low.contains("config not loaded") || low.contains("failed to parse private key")) {
+      return "Ядро WARP не приняло настройки регистрации. Откройте «Серверы» → Cloudflare WARP → «Новая регистрация»";
+    }
     String last = "";
     for (String l : log.split("\n")) {
       final String x = l.toLowerCase();

@@ -5,6 +5,7 @@
 # при отправке тега v* или кнопкой «Run workflow» с галочкой «release».
 # Релиз не ждёт macOS (у GitHub бывают очереди на эти машины): .dmg добавляется в него, когда соберётся.
 name: build
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} — ветка {1}', inputs.release && 'Выпуск' || 'Проверка сборки', github.ref_name) || github.event.head_commit.message }}
 
 on:
   push:
@@ -67,6 +68,11 @@ jobs:
           echo "без ошибок"
       - name: Конфигурации принимают настоящие sing-box и Xray
         run: bash tests/check-configs.sh
+      - name: WARP и обход блокировок по-настоящему (сеть GitHub)
+        # регистрация и подключение зависят от Cloudflare и сети GitHub — неудача не останавливает сборку
+        continue-on-error: true
+        timeout-minutes: 8
+        run: bash tests/warp-e2e.sh
 
   windows:
     name: Windows
@@ -90,7 +96,7 @@ jobs:
         working-directory: desktop
         run: |
           . ../cores.env
-          export NETLINE_SINGBOX_VERSION="$SING_BOX_VERSION" NETLINE_XRAY_VERSION="$XRAY_VERSION"
+          export NETLINE_SINGBOX_VERSION="$SING_BOX_VERSION" NETLINE_XRAY_VERSION="$XRAY_VERSION" NETLINE_WARP_VERSION="$USQUE_VERSION"
           npx --yes "$TAURI_CLI" build --bundles nsis
       - name: Файл
         shell: bash
@@ -106,11 +112,13 @@ jobs:
           if ($p.ExitCode -ne 0) { throw "Установщик завершился с кодом $($p.ExitCode)" }
           $dir = Join-Path $env:ProgramFiles 'NetLine VPN'
           Get-ChildItem $dir -Recurse | Select-Object FullName, Length | Format-Table -AutoSize
-          foreach ($f in 'netline-vpn.exe', 'netline-core.exe', 'netline-helper.exe', 'libcronet.dll', 'rules\geoip-ru.srs', 'rules\geosite-category-ru.srs') {
+          foreach ($f in 'netline-vpn.exe', 'netline-core.exe', 'netline-helper.exe', 'netline-warp.exe', 'libcronet.dll',
+                         'rules\geoip-ru.srs', 'rules\geosite-category-ru.srs', 'rules\geosite-ru-blocked.srs', 'rules\geosite-youtube.srs') {
             if (-not (Test-Path (Join-Path $dir $f))) { throw "После установки нет файла $f" }
           }
           & (Join-Path $dir 'netline-core.exe') version
           & (Join-Path $dir 'netline-helper.exe') version
+          & (Join-Path $dir 'netline-warp.exe') version
           netsh advfirewall firewall show rule name="NetLine VPN"
           if ($LASTEXITCODE -ne 0) { throw "Нет правила брандмауэра для ядра" }
       - uses: actions/upload-artifact@v6
@@ -147,7 +155,7 @@ jobs:
           NO_STRIP: 'true'
         run: |
           . ../cores.env
-          export NETLINE_SINGBOX_VERSION="$SING_BOX_VERSION" NETLINE_XRAY_VERSION="$XRAY_VERSION"
+          export NETLINE_SINGBOX_VERSION="$SING_BOX_VERSION" NETLINE_XRAY_VERSION="$XRAY_VERSION" NETLINE_WARP_VERSION="$USQUE_VERSION"
           npx --yes "$TAURI_CLI" build --bundles deb,rpm,appimage
       - name: Файлы и пакет для Arch
         run: |
@@ -166,8 +174,10 @@ jobs:
           getcap /usr/bin/netline-core | grep -q cap_net_admin || { echo "::error::setcap не сработал"; exit 1; }
           /usr/bin/netline-core version | head -1
           /usr/bin/netline-helper version | head -1
+          /usr/bin/netline-warp version | head -1
           grep -q '^Name=NetLine VPN' /usr/share/applications/netline-vpn.desktop
           test -f /usr/lib/netline-vpn/rules/geoip-ru.srs
+          test -f /usr/lib/netline-vpn/rules/geosite-ru-blocked.srs
       - uses: actions/upload-artifact@v6
         with:
           name: linux
@@ -200,7 +210,7 @@ jobs:
         working-directory: desktop
         run: |
           . ../cores.env
-          export NETLINE_SINGBOX_VERSION="$SING_BOX_VERSION" NETLINE_XRAY_VERSION="$XRAY_VERSION"
+          export NETLINE_SINGBOX_VERSION="$SING_BOX_VERSION" NETLINE_XRAY_VERSION="$XRAY_VERSION" NETLINE_WARP_VERSION="$USQUE_VERSION"
           npx --yes "$TAURI_CLI" build --target universal-apple-darwin --bundles dmg
       - name: Файл и проверка
         run: |
@@ -209,7 +219,7 @@ jobs:
           hdiutil attach -nobrowse -readonly -mountpoint /tmp/nl dist/*.dmg >/dev/null
           APP="/tmp/nl/NetLine VPN.app"
           ls -la "$APP/Contents/MacOS" "$APP/Contents/Resources/rules"
-          lipo -info "$APP/Contents/MacOS/netline-vpn" "$APP/Contents/MacOS/netline-core" "$APP/Contents/MacOS/netline-helper"
+          lipo -info "$APP/Contents/MacOS/netline-vpn" "$APP/Contents/MacOS/netline-core" "$APP/Contents/MacOS/netline-helper" "$APP/Contents/MacOS/netline-warp"
           codesign --verify --deep --strict "$APP" && echo "подпись (ad-hoc) в порядке"
           "$APP/Contents/MacOS/netline-core" version | head -1
           hdiutil detach /tmp/nl >/dev/null
@@ -272,7 +282,10 @@ jobs:
           BT="$(ls -d "$ANDROID_HOME"/build-tools/* | sort -V | tail -1)"
           "$BT/apksigner" verify "$APK"
           "$BT/aapt2" dump badging "$APK" | grep -E "^package|sdkVersion|native-code"
-          unzip -l "$APK" | grep -E 'lib/arm64-v8a/|assets/(ui/index.html|rules/)'
+          unzip -l "$APK" | grep -E 'lib/arm64-v8a/|assets/(ui/index.html|ui/lib/warp.js|rules/)'
+          for f in lib/arm64-v8a/libnlcore.so lib/arm64-v8a/libnlhelper.so lib/arm64-v8a/libnlwarp.so assets/rules/geosite-ru-blocked.srs; do
+            unzip -l "$APK" | grep -q "$f" || { echo "::error::В APK нет $f"; exit 1; }
+          done
           mkdir -p dist
           cp "$APK" "dist/NetLineVPN-${{ needs.test.outputs.version }}-android-arm64.apk"
           ls -la dist

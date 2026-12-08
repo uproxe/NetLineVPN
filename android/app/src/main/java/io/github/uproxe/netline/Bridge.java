@@ -58,7 +58,7 @@ final class Bridge {
         final JSONObject o = new JSONObject();
         o.put("os", "android");
         o.put("version", c.getPackageManager().getPackageInfo(c.getPackageName(), 0).versionName);
-        o.put("cores", new JSONObject().put("singbox", BuildConfig.SING_BOX_VERSION).put("xray", BuildConfig.XRAY_VERSION));
+        o.put("cores", new JSONObject().put("singbox", BuildConfig.SING_BOX_VERSION).put("xray", BuildConfig.XRAY_VERSION).put("warp", BuildConfig.WARP_VERSION));
         o.put("rulesDir", Store.rulesDir(c).getAbsolutePath());
         final String p = pendingText;
         pendingText = null;
@@ -171,8 +171,18 @@ final class Bridge {
     if (!url.startsWith("https://") && !url.startsWith("http://")) throw new Exception("Поддерживаются только адреса http и https");
     final int timeout = Math.max(1000, Math.min(120000, a.optInt("timeout", 20000)));
     final JSONObject headers = a.optJSONObject("headers");
+    String method = a.optString("method", "GET").toUpperCase(java.util.Locale.ROOT);
+    if (method.isEmpty()) method = "GET";
+    final String reqBody = a.optString("body", "");
+    // только локальный прокси программы (временный «обход блокировок»)
+    java.net.Proxy proxy = java.net.Proxy.NO_PROXY;
+    final String px = a.optString("proxy", "");
+    if (!px.isEmpty()) {
+      if (!px.startsWith("http://127.0.0.1:")) throw new Exception("Можно использовать только локальный прокси");
+      proxy = new java.net.Proxy(java.net.Proxy.Type.HTTP, new java.net.InetSocketAddress("127.0.0.1", Integer.parseInt(px.substring(17))));
+    }
     for (int hop = 0; hop < 8; hop++) {
-      final HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection();
+      final HttpURLConnection con = (HttpURLConnection) new URL(url).openConnection(proxy);
       try {
         con.setConnectTimeout(timeout);
         con.setReadTimeout(timeout);
@@ -182,6 +192,19 @@ final class Bridge {
           while (it.hasNext()) {
             final String k = it.next();
             con.setRequestProperty(k, headers.optString(k));
+          }
+        }
+        try {
+          // в Android HttpURLConnection основан на OkHttp и понимает PATCH
+          con.setRequestMethod(method);
+        } catch (java.net.ProtocolException e) {
+          con.setRequestMethod("POST");
+          con.setRequestProperty("X-HTTP-Method-Override", method);
+        }
+        if (!reqBody.isEmpty()) {
+          con.setDoOutput(true);
+          try (java.io.OutputStream out = con.getOutputStream()) {
+            out.write(reqBody.getBytes(StandardCharsets.UTF_8));
           }
         }
         final int code;

@@ -7,6 +7,7 @@ const path = require('path');
 const crypto = require('crypto');
 const L = require('../ui/lib/links.js');
 const C = require('../ui/lib/config.js');
+const W = require('../ui/lib/warp.js');
 
 const out = process.argv[2] || 'configs';
 const rulesDir = path.resolve(process.argv[3] || 'rules');
@@ -71,6 +72,14 @@ if (caFile) {
   nodes.openvpn = L.compile({ sbEndpoint: L.ovpnNode(ovpn, 'ivan', 'pw').sbEndpoint });
 }
 
+// встроенные варианты без своего сервера: WARP (три способа) и обход блокировок
+const wgAcc = { private_key: W.wgKeypair().priv, peer_public_key: W.wgKeypair().pub, endpoint: '162.159.192.1:2408',
+  address: ['172.16.0.2/32', '2606:4700:110:8a36::2/128'], reserved: [1, 2, 3] };
+nodes['warp-h3'] = W.node('h3');
+nodes['warp-h2'] = W.node('h2');
+nodes['warp-wg'] = W.node('wg', wgAcc);
+nodes['dpi'] = W.node('dpi');
+
 const auth = { user: 'u' + C.randomToken(4), pass: C.randomToken(12) };
 let port = 21000;
 const ports = (n) => Array.from({ length: n }, () => port++);
@@ -87,11 +96,17 @@ Object.keys(nodes).forEach((k) => {
   ['tun', 'proxy', 'android'].forEach((mode) => {
     const list = [nodes[k]];
     write(k + '-' + mode, C.build({ nodes: list, mode, os: mode === 'tun' ? 'linux' : OS[mode], ruDirect: true, rulesDir,
-      ports: { clash: port++, inbound: port++, check: port++, xray: ports(C.xrayCount(list)) }, secret: 's', auth }));
+      ports: { clash: port++, inbound: port++, check: port++, warp: port++, xray: ports(C.xrayCount(list)) }, secret: 's', auth }));
   });
 });
-// все сразу: автовыбор и проверка задержки
-const all = Object.keys(nodes).map((k) => nodes[k]);
+// «Обход блокировок» без списков сайтов (если их нет): режется весь HTTPS
+write('dpi-nolists-tun', C.build({ nodes: [nodes.dpi], mode: 'tun', os: 'windows', ruDirect: true, rulesDir: null,
+  ports: { clash: port++, inbound: port++, check: port++ }, secret: 's', auth }));
+// временный прокси для регистрации WARP
+fs.writeFileSync(path.join(out, 'singbox-bypass.json'), JSON.stringify(C.bypassConfig({ port: port++, clash: port++, secret: 's', os: 'linux' }), null, 2));
+count++;
+// все сразу: автовыбор и проверка задержки (встроенные варианты так не подключаются)
+const all = Object.keys(nodes).filter((k) => !/^(warp|dpi)/.test(k)).map((k) => nodes[k]);
 ['tun', 'proxy', 'android', 'test'].forEach((mode) => {
   write('all-auto-' + mode + '-' + OS[mode], C.build({ nodes: all, auto: true, mode, os: OS[mode], ruDirect: true, rulesDir,
     ports: { clash: port++, inbound: port++, xray: ports(C.xrayCount(all)) }, secret: 's', auth }));

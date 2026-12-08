@@ -4,6 +4,7 @@
   ; обновление поверх запущенной программы: ядра VPN держат файлы
   nsExec::Exec 'taskkill /F /IM netline-core.exe'
   nsExec::Exec 'taskkill /F /IM netline-helper.exe'
+  nsExec::Exec 'taskkill /F /IM netline-warp.exe'
 !macroend
 
 !macro NSIS_HOOK_POSTINSTALL
@@ -15,6 +16,7 @@
 !macro NSIS_HOOK_PREUNINSTALL
   nsExec::Exec 'taskkill /F /IM netline-core.exe'
   nsExec::Exec 'taskkill /F /IM netline-helper.exe'
+  nsExec::Exec 'taskkill /F /IM netline-warp.exe'
   ; автозапуск и правило брандмауэра убираем только при настоящем удалении, не при обновлении
   ${If} $UpdateMode <> 1
     nsExec::Exec 'schtasks /Delete /TN "NetLine VPN" /F'

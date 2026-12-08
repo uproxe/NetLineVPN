@@ -12,22 +12,49 @@ use crate::vpn::Core;
 
 const MAX_BODY: u64 = 32 * 1024 * 1024;
 
-/// GET-запрос. Возвращает { status, headers, body } и для ответов с ошибкой (4xx/5xx).
-pub fn fetch(url: &str, headers: &Map<String, Value>, timeout_ms: u64) -> Result<Value, String> {
+/// Параметры запроса от интерфейса
+pub struct Fetch {
+    pub url: String,
+    pub method: String,
+    pub headers: Map<String, Value>,
+    pub body: String,
+    /// только локальный прокси программы (временный «обход блокировок»): http://127.0.0.1:порт
+    pub proxy: String,
+    pub timeout_ms: u64,
+}
+
+/// HTTP-запрос. Возвращает { status, headers, body } и для ответов с ошибкой (4xx/5xx).
+pub fn fetch(f: &Fetch) -> Result<Value, String> {
+    let url = f.url.as_str();
     if !(url.starts_with("https://") || url.starts_with("http://")) {
         return Err("Поддерживаются только адреса http и https".into());
     }
-    let agent = ureq::AgentBuilder::new()
-        .timeout(Duration::from_millis(timeout_ms.clamp(1000, 120_000)))
-        .redirects(8)
-        .build();
-    let mut req = agent.get(url);
-    for (k, v) in headers {
+    let method = match f.method.to_uppercase().as_str() {
+        "" | "GET" => "GET",
+        "POST" => "POST",
+        "PATCH" => "PATCH",
+        "PUT" => "PUT",
+        "DELETE" => "DELETE",
+        _ => return Err("Неподдерживаемый метод запроса".into()),
+    };
+    let mut builder = ureq::AgentBuilder::new()
+        .timeout(Duration::from_millis(f.timeout_ms.clamp(1000, 120_000)))
+        .redirects(8);
+    if !f.proxy.is_empty() {
+        if !f.proxy.starts_with("http://127.0.0.1:") {
+            return Err("Можно использовать только локальный прокси".into());
+        }
+        builder = builder.proxy(ureq::Proxy::new(&f.proxy).map_err(|e| e.to_string())?);
+    }
+    let agent = builder.build();
+    let mut req = agent.request(method, url);
+    for (k, v) in &f.headers {
         if let Some(v) = v.as_str() {
             req = req.set(k, v);
         }
     }
-    let resp = match req.call() {
+    let sent = if f.body.is_empty() { req.call() } else { req.send_string(&f.body) };
+    let resp = match sent {
         Ok(r) => r,
         Err(ureq::Error::Status(_, r)) => r,
         Err(ureq::Error::Transport(t)) => {
@@ -162,6 +189,8 @@ fn socks_get(port: u16, user: &str, pass: &str, host: &str, hport: u16, path: &s
 /// они могут быть пустыми, если сервис определения адреса недоступен, но связь есть.
 pub fn check(port: u16, user: &str, pass: &str) -> Result<(String, String), String> {
     let mut errors = Vec::new();
+    // любой ответ сайта уже значит, что интернет через сервер работает (через WARP 1.1.1.1 отвечает переадресацией)
+    let mut reached = false;
     // 1. Cloudflare: ip=… и loc=…
     match socks_get(port, user, pass, "1.1.1.1", 80, "/cdn-cgi/trace") {
         Ok((200, body)) => {
@@ -176,7 +205,10 @@ pub fn check(port: u16, user: &str, pass: &str) -> Result<(String, String), Stri
             }
             errors.push("1.1.1.1: неожиданный ответ".to_string());
         }
-        Ok((code, _)) => errors.push(format!("1.1.1.1: ответ {code}")),
+        Ok((code, _)) => {
+            reached = code > 0;
+            errors.push(format!("1.1.1.1: ответ {code}"))
+        }
         Err(x) => errors.push(x),
     }
     // 2. ip-api.com: success / код страны / IP
@@ -191,6 +223,9 @@ pub fn check(port: u16, user: &str, pass: &str) -> Result<(String, String), Stri
         Ok((code, _)) if code > 0 => return Ok((String::new(), String::new())),
         Ok(_) => errors.push("ip-api.com: пустой ответ".into()),
         Err(x) => errors.push(x),
+    }
+    if reached {
+        return Ok((String::new(), String::new()));
     }
     // 3. просто связь
     match socks_get(port, user, pass, "cp.cloudflare.com", 80, "/generate_204") {

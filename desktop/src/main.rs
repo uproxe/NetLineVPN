@@ -41,6 +41,7 @@ fn platform(state: State<'_, AppState>, args: Value) -> Value {
         "cores": {
             "singbox": option_env!("NETLINE_SINGBOX_VERSION").unwrap_or("—"),
             "xray": option_env!("NETLINE_XRAY_VERSION").unwrap_or("—"),
+            "warp": option_env!("NETLINE_WARP_VERSION").unwrap_or("—"),
         },
         "rulesDir": state.rules_dir.to_string_lossy(),
         "autostart": sys::autostart_get(),
@@ -91,12 +92,15 @@ fn status(state: State<'_, AppState>, args: Value) -> Value {
 
 #[tauri::command]
 async fn fetch_url(args: Value) -> Res<Value> {
-    let url = arg_str(&args, "url");
-    let timeout = args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(20000);
-    let headers = args.get("headers").and_then(|v| v.as_object()).cloned().unwrap_or_else(Map::new);
-    tauri::async_runtime::spawn_blocking(move || net::fetch(&url, &headers, timeout))
-        .await
-        .map_err(|e| e.to_string())?
+    let f = net::Fetch {
+        url: arg_str(&args, "url"),
+        method: arg_str(&args, "method"),
+        headers: args.get("headers").and_then(|v| v.as_object()).cloned().unwrap_or_else(Map::new),
+        body: arg_str(&args, "body"),
+        proxy: arg_str(&args, "proxy"),
+        timeout_ms: args.get("timeout").and_then(|v| v.as_u64()).unwrap_or(20000),
+    };
+    tauri::async_runtime::spawn_blocking(move || net::fetch(&f)).await.map_err(|e| e.to_string())?
 }
 
 #[tauri::command]

@@ -3,6 +3,8 @@
     "resources": {
       "resources/rules/geoip-ru.srs": "rules/geoip-ru.srs",
       "resources/rules/geosite-category-ru.srs": "rules/geosite-category-ru.srs",
+      "resources/rules/geosite-ru-blocked.srs": "rules/geosite-ru-blocked.srs",
+      "resources/rules/geosite-youtube.srs": "rules/geosite-youtube.srs",
       "resources/LICENSES.txt": "LICENSES.txt",
       "resources/libcronet.dll": "libcronet.dll"
     }

@@ -45,9 +45,11 @@ public final class NetLineVpn extends VpnService {
   static final StringBuilder lastLog = new StringBuilder();
 
   private final ExecutorService worker = Executors.newSingleThreadExecutor();
-  private Core singbox, xray;
+  private volatile Core singbox, xray, warp;
   private ParcelFileDescriptor tun;
   private volatile boolean running;
+  /** Подключение отменено: run() бросает работу на ближайшем шаге */
+  private volatile boolean cancelled;
 
   // ───────── вызовы из окна и плитки ─────────
 
@@ -121,9 +123,18 @@ public final class NetLineVpn extends VpnService {
   public int onStartCommand(Intent intent, int flags, int startId) {
     final String action = intent == null ? null : intent.getAction();
     if (ACTION_STOP.equals(action)) {
+      if ("connecting".equals(state)) {
+        // подключение ещё идёт: сразу останавливаем ядра, чтобы run() не ждал проверок до конца
+        cancelled = true;
+        final Core s = singbox, x = xray, w = warp;
+        new Thread(() -> {
+          for (Core c : new Core[] {s, x, w}) if (c != null) c.stop();
+        }, "netline-cancel").start();
+      }
       worker.execute(() -> shutdown(null));
       return START_NOT_STICKY;
     }
+    cancelled = false;
     foreground("Подключение…");
     JSONObject p = pending;
     final Done done = pendingDone;
@@ -142,10 +153,22 @@ public final class NetLineVpn extends VpnService {
       return;
     }
     stopCores();
+    if (cancelled) {
+      if (done != null) done.done("Подключение отменено");
+      return;
+    }
     state = "connecting";
     notifyTile(this);
     try {
       final File work = new File(getFilesDir(), "core");
+      // 0. Cloudflare WARP (MASQUE): локальный SOCKS5 с паролем, к нему подключается sing-box
+      final JSONObject w = p.optJSONObject("warp");
+      if (w != null) {
+        warp = new Core(this, "warp");
+        warp.onExit = this::coreDied;
+        warp.startWarp(w.getString("config"), work, w.getInt("port"), p.getString("socksUser"), p.getString("socksPass"), w.optBoolean("http2"));
+      }
+      checkCancel();
       // 1. Xray, если сервер требует его возможностей
       final String xcfg = p.optString("xray", "");
       if (!xcfg.isEmpty() && !"null".equals(xcfg)) {
@@ -156,21 +179,25 @@ public final class NetLineVpn extends VpnService {
         final org.json.JSONArray in = xj.optJSONArray("inbounds");
         if (in != null && in.length() > 0) xray.waitPort(in.getJSONObject(0).optInt("port"), 8000);
       }
+      checkCancel();
       // 2. sing-box
       singbox = new Core(this, "core");
       singbox.onExit = this::coreDied;
       singbox.start(p.getString("singbox"), work);
       singbox.waitPort(p.getInt("socksPort"), 20000);
+      checkCancel();
       // проверка через сервер до включения VPN: если трафик не идёт — VPN не включаем
       final int checkPort = p.optInt("checkPort");
       if (checkPort > 0) {
         stage = "check";
-        final String[] geo = Check.until(checkPort, p.getString("socksUser"), p.getString("socksPass"), 25000,
-            () -> singbox != null && singbox.alive() && (xray == null || xray.alive()));
+        final long timeout = Math.max(5000, Math.min(60000, p.optLong("checkTimeout", 20000)));
+        final String[] geo = Check.until(checkPort, p.getString("socksUser"), p.getString("socksPass"), timeout,
+            () -> !cancelled && singbox != null && singbox.alive() && (xray == null || xray.alive()) && (warp == null || warp.alive()));
         ip = geo[0];
         country = geo[1];
         stage = "";
       }
+      checkCancel();
       // 3. VPN-интерфейс
       final Builder b = new Builder();
       b.setSession(p.optString("label", "NetLine VPN"));
@@ -208,22 +235,47 @@ public final class NetLineVpn extends VpnService {
       notifyTile(this);
       if (done != null) done.done(null);
     } catch (Exception e) {
-      final String msg = e.getMessage() == null ? e.toString() : e.getMessage();
-      fail(msg, done);
+      if (cancelled) {
+        shutdown(null);
+        if (done != null) done.done("Подключение отменено");
+        return;
+      }
+      String msg = e.getMessage() == null ? e.toString() : e.getMessage();
+      String extra = "";
+      if (e instanceof Check.Failed) extra = "проверка не пройдена: " + ((Check.Failed) e).detail;
+      if (Check.DIED.equals(msg)) {
+        // какое ядро остановилось и почему
+        for (Core c : new Core[] {warp, xray, singbox}) {
+          if (c != null && !c.alive()) {
+            msg = Core.explain(c.name, c.log());
+            break;
+          }
+        }
+      }
+      fail(msg, extra, done);
     }
   }
 
+  private void checkCancel() throws Exception {
+    if (cancelled) throw new Exception("Подключение отменено");
+  }
+
   private void coreDied(Core c) {
+    // во время подключения падение ядра заметит сам run(); здесь — когда VPN уже работал
     worker.execute(() -> {
-      if (!running && !"connecting".equals(state)) return;
+      if (!running) return;
       final String log = c.log();
-      remember(log);
+      remember(logs());
       shutdown(Core.explain(c.name, log));
     });
   }
 
   private void fail(String msg, Done done) {
-    remember((xray != null ? xray.log() + "\n" : "") + (singbox != null ? singbox.log() : ""));
+    fail(msg, "", done);
+  }
+
+  private void fail(String msg, String extra, Done done) {
+    remember(logs() + extra);
     shutdown(msg);
     if (done != null) done.done(msg);
   }
@@ -242,6 +294,7 @@ public final class NetLineVpn extends VpnService {
   }
 
   private void stopCores() {
+    final boolean was = running;
     running = false;
     try {
       if (TunNative.TProxyIsRunning()) TunNative.TProxyStopService();
@@ -256,8 +309,9 @@ public final class NetLineVpn extends VpnService {
       }
       tun = null;
     }
+    // после обычного отключения журнал — последнего сеанса (при ошибке его уже сохранил fail)
+    if (was && (singbox != null || warp != null)) remember(logs());
     if (singbox != null) {
-      remember((xray != null ? xray.log() + "\n" : "") + singbox.log());
       singbox.stop();
       singbox = null;
     }
@@ -265,6 +319,19 @@ public final class NetLineVpn extends VpnService {
       xray.stop();
       xray = null;
     }
+    if (warp != null) {
+      warp.stop();
+      warp = null;
+    }
+  }
+
+  /** Вывод всех ядер последнего подключения — для журнала и кнопки «Почему?» */
+  private String logs() {
+    final StringBuilder b = new StringBuilder("===== подключение =====\n");
+    for (Core c : new Core[] {warp, xray, singbox}) {
+      if (c != null) b.append(c.log()).append('\n');
+    }
+    return b.toString();
   }
 
   /** Остановить всё. error == null — обычное отключение */

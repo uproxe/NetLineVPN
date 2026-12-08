@@ -13,18 +13,30 @@ import java.nio.charset.StandardCharsets;
  * ядра (SOCKS5 с паролем) и возвращает внешний IP и страну. Так же устроено в программе для компьютера.
  */
 final class Check {
+  static final String DIED = "Ядро VPN неожиданно завершилось";
+
   interface Alive {
     boolean ok();
   }
 
   private Check() {}
 
+  /** Проверка не пройдена: detail — что именно не ответило (пишется в журнал) */
+  static final class Failed extends Exception {
+    final String detail;
+
+    Failed(String detail) {
+      super("Сервер не пропускает трафик — интернет через него не работает");
+      this.detail = detail;
+    }
+  }
+
   /** Повторять до успеха или до истечения времени. Результат: {IP, код страны} (могут быть пустыми) */
   static String[] until(int port, String user, String pass, long timeoutMs, Alive alive) throws Exception {
     final long deadline = System.currentTimeMillis() + timeoutMs;
     String last = "";
     while (System.currentTimeMillis() < deadline) {
-      if (!alive.ok()) throw new Exception("Ядро VPN неожиданно завершилось");
+      if (!alive.ok()) throw new Exception(DIED);
       try {
         return once(port, user, pass);
       } catch (Exception e) {
@@ -32,13 +44,16 @@ final class Check {
       }
       Thread.sleep(700);
     }
-    throw new Exception("Сервер не пропускает трафик — интернет через него не работает. Проверьте ссылку или выберите другой сервер (" + last + ")");
+    throw new Failed(last);
   }
 
   static String[] once(int port, String user, String pass) throws Exception {
     final StringBuilder errors = new StringBuilder();
+    // любой ответ сайта уже значит, что интернет через сервер работает (через WARP 1.1.1.1 отвечает переадресацией)
+    boolean reached = false;
     try {
       final String[] r = get(port, user, pass, "1.1.1.1", 80, "/cdn-cgi/trace");
+      reached = !"0".equals(r[0]);
       if ("200".equals(r[0])) {
         String ip = "", cc = "";
         for (String l : r[1].split("\n")) {
@@ -63,6 +78,7 @@ final class Check {
     } catch (Exception e) {
       errors.append(e.getMessage()).append("; ");
     }
+    if (reached) return new String[] {"", ""};
     final String[] r = get(port, user, pass, "cp.cloudflare.com", 80, "/generate_204");
     if (!"0".equals(r[0])) return new String[] {"", ""};
     throw new Exception(errors.toString());

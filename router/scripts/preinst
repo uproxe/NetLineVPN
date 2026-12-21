@@ -1,0 +1,10 @@
+#!/bin/sh
+# Пакет собран для одной архитектуры процессора (ядра VPN — готовые программы)
+[ -n "$IPKG_INSTROOT" ] && exit 0
+want="@ARCH@"
+have="$(uname -m)"
+if [ "$have" != "$want" ]; then
+	echo "Этот пакет NetLine VPN — для процессоров $want, а у роутера $have. Скачайте пакет для своей архитектуры." >&2
+	exit 1
+fi
+exit 0

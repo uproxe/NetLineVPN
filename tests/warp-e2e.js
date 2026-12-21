@@ -45,7 +45,7 @@ async function waitPort(p, ms) {
 }
 
 function curl(args) {
-  try { return execFileSync('curl', ['-sS', '-m', '20'].concat(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return 'ОШИБКА: ' + String(e.stderr || e.message).trim(); }
+  try { return execFileSync('curl', ['-sS', '-m', '12'].concat(args), { encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] }); } catch (e) { return 'ОШИБКА: ' + String(e.stderr || e.message).trim(); }
 }
 
 function tail(name) {
@@ -53,9 +53,10 @@ function tail(name) {
 }
 
 /** Поднять цепочку, как программа в режиме Android (вход SOCKS5 с паролем), и проверить */
-async function chain(label, node, masque, check) {
+async function chain(label, node, masque, check, tweak) {
   const ports = { clash: port(), inbound: port(), check: port(), warp: port(), xray: [port()] };
   const b = C.build({ nodes: [node], auto: false, mode: 'android', os: 'linux', ruDirect: false, rulesDir: RULES, ports, secret: 's', auth });
+  if (tweak) tweak(b);
   const procs = [];
   try {
     if (b.warp) {
@@ -84,7 +85,7 @@ async function chain(label, node, masque, check) {
 
 async function warpCheck(ports) {
   let out = '', first = '';
-  for (let i = 0; i < 5; i++) {
+  for (let i = 0; i < 4; i++) {
     // проверка программы идёт через вход check-in: первый запрос — http://1.1.1.1 (через WARP — переадресация)
     first = curl(['-o', '/dev/null', '-w', '%{http_code}', '--socks5', auth.user + ':' + auth.pass + '@127.0.0.1:' + ports.check, 'http://1.1.1.1/cdn-cgi/trace']);
     const geo = curl(['--socks5', auth.user + ':' + auth.pass + '@127.0.0.1:' + ports.check, 'http://ip-api.com/line/?fields=status,countryCode,query']).trim().split(/\s+/);
@@ -122,7 +123,21 @@ async function step(name, fn) {
     await step('WARP через MASQUE HTTP/3', () => chain('h3', W.node('h3'), masque, warpCheck));
     await step('WARP через MASQUE HTTP/2', () => chain('h2', W.node('h2'), masque, warpCheck));
   }
-  if (wg) await step('WARP через WireGuard с шумом (Xray)', () => chain('wg', W.node('wg', wg), null, warpCheck));
+  if (wg) {
+    await step('WARP через WireGuard с шумом (Xray)', () => chain('wg', W.node('wg', wg), null, warpCheck));
+    if (process.env.WG_DIAG) {
+      // для сравнения: другие настройки шума (результат не влияет на программу)
+      const wgOut = (b) => b.xray.outbounds.find((o) => o.protocol === 'wireguard');
+      await step('· WireGuard без шума', () => chain('wg0', W.node('wg', wg), null, warpCheck, (b) => { delete wgOut(b).streamSettings; }));
+      await step('· WireGuard, шум 1 пакет 10–30 байт', () => chain('wg1', W.node('wg', wg), null, warpCheck, (b) => {
+        wgOut(b).streamSettings.finalmask.udp[0].settings = { reset: '30-60', noise: [{ rand: '10-30', delay: '10-30' }] };
+      }));
+      await step('· WireGuard с шумом, повтор', () => chain('wg2', W.node('wg', wg), null, warpCheck));
+      await step('· WireGuard, шум 2 пакета 40–80 байт, без повтора', () => chain('wg3', W.node('wg', wg), null, warpCheck, (b) => {
+        wgOut(b).streamSettings.finalmask.udp[0].settings = { reset: '0', noise: [{ rand: '40-80', delay: '5-10' }, { rand: '40-80', delay: '5-10' }] };
+      }));
+    }
+  }
   await step('Обход блокировок: HTTPS по спискам с разбивкой TLS', () => chain('dpi', W.node('dpi'), null, async (ports) => {
     const via = auth.user + ':' + auth.pass + '@127.0.0.1:' + ports.inbound;
     const yt = curl(['-o', '/dev/null', '-w', '%{http_code}', '--socks5-hostname', via, 'https://www.youtube.com/generate_204']);

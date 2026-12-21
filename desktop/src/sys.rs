@@ -24,6 +24,52 @@ pub fn exe_path() -> String {
     std::env::current_exe().map(|p| p.to_string_lossy().into_owned()).unwrap_or_default()
 }
 
+/// Программа запущена из Flatpak
+pub fn flatpak() -> bool {
+    cfg!(target_os = "linux") && std::path::Path::new("/.flatpak-info").exists()
+}
+
+/// Где файлы программы видны с основной системы (Flatpak): из [Instance] app-path=… в /.flatpak-info
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+pub fn flatpak_host_path(inside: &std::path::Path) -> Option<PathBuf> {
+    let info = std::fs::read_to_string("/.flatpak-info").ok()?;
+    let mut section = "";
+    for line in info.lines() {
+        let line = line.trim();
+        if line.starts_with('[') {
+            section = line;
+        } else if section == "[Instance]" {
+            if let Some(v) = line.strip_prefix("app-path=") {
+                let rel = inside.strip_prefix("/app").ok()?;
+                return Some(PathBuf::from(v).join(rel));
+            }
+        }
+    }
+    None
+}
+
+/// Списки сайтов для ядра. Ядро в режиме VPN работает от администратора: в AppImage (смонтирован только
+/// для пользователя) и во Flatpak (ядро запускается на основной системе) оно не видит файлов программы.
+/// Поэтому там списки копируются в папку данных пользователя — её видно и администратору.
+pub fn rules_for_core(src: PathBuf, data_dir: &std::path::Path) -> PathBuf {
+    if !(cfg!(target_os = "linux") && (std::env::var_os("APPIMAGE").is_some() || flatpak())) {
+        return src;
+    }
+    let dst = data_dir.join("rules");
+    if std::fs::create_dir_all(&dst).is_err() {
+        return src;
+    }
+    let Ok(rd) = std::fs::read_dir(&src) else { return src };
+    for e in rd.flatten() {
+        let to = dst.join(e.file_name());
+        let same = std::fs::metadata(&to).map(|m| m.len()).ok() == e.metadata().map(|m| m.len()).ok();
+        if !same && std::fs::copy(e.path(), &to).is_err() {
+            return src;
+        }
+    }
+    dst
+}
+
 // ───────── системный прокси ─────────
 
 #[cfg(windows)]
@@ -278,9 +324,13 @@ pub fn autostart_set(on: bool) -> Result<(), String> {
 
 #[cfg(target_os = "linux")]
 fn desktop_path() -> PathBuf {
-    let base = std::env::var_os("XDG_CONFIG_HOME")
-        .map(PathBuf::from)
-        .unwrap_or_else(|| PathBuf::from(std::env::var("HOME").unwrap_or_default()).join(".config"));
+    let home = PathBuf::from(std::env::var("HOME").unwrap_or_default());
+    // во Flatpak своя XDG_CONFIG_HOME, а автозапуск — в настоящей ~/.config (разрешено в манифесте)
+    let base = if flatpak() {
+        home.join(".config")
+    } else {
+        std::env::var_os("XDG_CONFIG_HOME").map(PathBuf::from).unwrap_or_else(|| home.join(".config"))
+    };
     base.join("autostart/netline-vpn.desktop")
 }
 
@@ -296,9 +346,14 @@ pub fn autostart_set(on: bool) -> Result<(), String> {
         let _ = std::fs::remove_file(&p);
         return Ok(());
     }
-    let exe = exe_path().replace('"', "\\\"");
+    let exec = match std::env::var("FLATPAK_ID") {
+        // во Flatpak программу запускает сам flatpak
+        Ok(id) if flatpak() => format!("flatpak run {id} --hidden"),
+        _ => format!("\"{}\" --hidden", exe_path().replace('"', "\\\"")),
+    };
+    let icon = std::env::var("FLATPAK_ID").ok().filter(|_| flatpak()).unwrap_or_else(|| "netline-vpn".into());
     let text = format!(
-        "[Desktop Entry]\nType=Application\nName=NetLine VPN\nExec=\"{exe}\" --hidden\nIcon=netline-vpn\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=3\nNoDisplay=true\n"
+        "[Desktop Entry]\nType=Application\nName=NetLine VPN\nExec={exec}\nIcon={icon}\nX-GNOME-Autostart-enabled=true\nX-GNOME-Autostart-Delay=3\nNoDisplay=true\n"
     );
     if let Some(d) = p.parent() {
         let _ = std::fs::create_dir_all(d);

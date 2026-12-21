@@ -1,0 +1,23 @@
+{
+	"luci-app-netline": {
+		"description": "NetLine VPN",
+		"read": {
+			"file": {
+				"/usr/bin/netline": [ "exec" ],
+				"/usr/bin/netline *": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		},
+		"write": {
+			"file": {
+				"/usr/bin/netline": [ "exec" ],
+				"/usr/bin/netline *": [ "exec" ]
+			},
+			"ubus": {
+				"file": [ "exec" ]
+			}
+		}
+	}
+}

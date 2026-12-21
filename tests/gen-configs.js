@@ -99,6 +99,14 @@ Object.keys(nodes).forEach((k) => {
       ports: { clash: port++, inbound: port++, check: port++, warp: port++, xray: ports(C.xrayCount(list)) }, secret: 's', auth }));
   });
 });
+// роутер (OpenWrt): все серверы, кроме NaiveProxy (ядро роутера собрано без него); Xray — из пакета xray-core
+Object.keys(nodes).forEach((k) => {
+  const p = C.plan(nodes[k]);
+  if (p.kind === 'sb' && p.outbound.type === 'naive') return;
+  const list = [nodes[k]];
+  write(k + '-router', C.build({ nodes: list, mode: 'router', os: 'openwrt', ruDirect: true, rulesDir, xray: true, helperUid: 5567,
+    ports: { clash: port++, check: port++, warp: port++, xray: ports(C.xrayCount(list)) }, secret: 's', auth }));
+});
 // «Обход блокировок» без списков сайтов (если их нет): режется весь HTTPS
 write('dpi-nolists-tun', C.build({ nodes: [nodes.dpi], mode: 'tun', os: 'windows', ruDirect: true, rulesDir: null,
   ports: { clash: port++, inbound: port++, check: port++ }, secret: 's', auth }));

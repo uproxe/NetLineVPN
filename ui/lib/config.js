@@ -234,9 +234,15 @@
         warp = { port: o.ports.warp, http2: p.http2 };
         outbounds.push({ tag: tag, type: 'socks', server: '127.0.0.1', server_port: o.ports.warp, version: '5',
           username: auth.user, password: auth.pass });
-      } else if (p.kind === 'sb') outbounds.push(Object.assign({ tag: tag }, p.outbound));
-      else if (p.kind === 'ep') endpoints.push(Object.assign({ tag: tag }, p.endpoint));
+      } else if (p.kind === 'sb') {
+        // ядро для роутера собрано без NaiveProxy (ему нужна большая библиотека Chromium)
+        if (o.os === 'openwrt' && p.outbound.type === 'naive') throw new Error('NaiveProxy на роутере не поддерживается');
+        outbounds.push(Object.assign({ tag: tag }, p.outbound));
+      } else if (p.kind === 'ep') endpoints.push(Object.assign({ tag: tag }, p.endpoint));
       else {
+        if (o.os === 'openwrt' && !o.xray) {
+          throw new Error('Для этого сервера (' + (c.name || c.host || 'Xray') + ') на роутере нужно ядро Xray: установите пакет xray-core');
+        }
         const port = (o.ports.xray || [])[xi++];
         if (!port) throw new Error('Нет свободного порта для Xray');
         chains.push({ port: port, outbounds: p.outbounds, main: p.main });
@@ -289,6 +295,14 @@
     } else if (o.mode === 'android') {
       inbounds.push({ type: 'socks', tag: 'socks-in', listen: '127.0.0.1', listen_port: o.ports.inbound,
         users: [{ username: auth.user, password: auth.pass }] });
+    } else if (o.mode === 'router') {
+      // роутер: трафик самого роутера и всех устройств сети. TCP перехватывается правилами nftables
+      // (auto_redirect — быстрее и бережнее к памяти), UDP идёт через TUN. Вспомогательные ядра (Xray, WARP)
+      // работают от отдельного пользователя и идут мимо VPN, иначе получилась бы петля
+      const tun = { type: 'tun', tag: 'tun-in', interface_name: 'netline', address: ['172.19.0.1/30'], mtu: 1500,
+        auto_route: true, auto_redirect: true, strict_route: true, stack: 'system' };
+      if (o.helperUid) tun.exclude_uid = [o.helperUid];
+      inbounds.push(tun);
     }
 
     // вход для проверки после подключения: запрос через него всегда идёт через сервер
@@ -331,7 +345,8 @@
     if (sets.length) route.rule_set = sets;
 
     const singbox = {
-      log: { level: 'warn', timestamp: true },
+      // на роутере время в каждой строке ставит системный журнал
+      log: { level: 'warn', timestamp: o.mode !== 'router' },
       dns: dns,
       inbounds: inbounds,
       outbounds: outbounds,

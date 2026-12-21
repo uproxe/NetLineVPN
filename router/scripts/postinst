@@ -1,0 +1,21 @@
+#!/bin/sh
+[ -n "$IPKG_INSTROOT" ] && exit 0
+. /lib/functions.sh
+# отдельный пользователь для вспомогательных ядер (Xray, WARP): их трафик идёт мимо VPN
+group_exists netline || group_add netline 5567
+user_exists netline || user_add netline 5567 5567 netline /var/run/netline /bin/false
+# обновление подписок раз в 3 часа (каждая — по своему интервалу, обычно раз в 12 часов)
+touch /etc/crontabs/root
+grep -q 'netline cron' /etc/crontabs/root || echo '23 */3 * * * /usr/bin/netline cron >/dev/null 2>&1' >>/etc/crontabs/root
+/etc/init.d/cron enable >/dev/null 2>&1
+/etc/init.d/cron restart >/dev/null 2>&1
+# страница в «Службах» появится сразу
+rm -f /tmp/luci-indexcache* 2>/dev/null
+rm -rf /tmp/luci-modulecache 2>/dev/null
+/etc/init.d/rpcd reload >/dev/null 2>&1
+# обновление при включённом VPN — перезапустить с новыми файлами
+if /etc/init.d/netline enabled; then
+	/etc/init.d/netline restart >/dev/null 2>&1
+	( /usr/bin/netline boot-check >/dev/null 2>&1 & )
+fi
+exit 0

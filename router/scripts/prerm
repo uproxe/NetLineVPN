@@ -1,0 +1,8 @@
+#!/bin/sh
+[ -n "$IPKG_INSTROOT" ] && exit 0
+/etc/init.d/netline stop >/dev/null 2>&1
+/etc/init.d/netline disable >/dev/null 2>&1
+sed -i '/netline cron/d' /etc/crontabs/root 2>/dev/null
+/etc/init.d/cron restart >/dev/null 2>&1
+rm -f /tmp/luci-indexcache* 2>/dev/null
+exit 0

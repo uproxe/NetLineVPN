@@ -1,0 +1,50 @@
+# NetLine VPN — сборка Flatpak.
+# Программа берётся из готового пакета .deb (его собирает тот же процесс сборки на GitHub),
+# библиотека значка в трее — из flathub/shared-modules (папка shared-modules рядом, её скачивает сборка).
+#
+# Режим «VPN» во Flatpak: ядро VPN запускается на основной системе через flatpak-spawn --host
+# с подтверждением пароля (pkexec) — внутри песочницы создать VPN-подключение нельзя.
+# Режим «Прокси»: ядро тоже работает на основной системе, чтобы системный прокси включился для всех программ.
+id: io.github.uproxe.netline
+runtime: org.gnome.Platform
+runtime-version: '51'
+sdk: org.gnome.Sdk
+command: netline-vpn
+finish-args:
+  - --share=ipc
+  - --share=network
+  - --socket=wayland
+  - --socket=fallback-x11
+  - --device=dri
+  # значок в трее
+  - --talk-name=org.kde.StatusNotifierWatcher
+  - --filesystem=xdg-run/tray-icon:create
+  # запуск ядра VPN на основной системе (режим VPN — с паролем администратора)
+  - --talk-name=org.freedesktop.Flatpak
+  # «Запускать вместе с системой»
+  - --filesystem=xdg-config/autostart:create
+modules:
+  - shared-modules/libayatana-appindicator/libayatana-appindicator-gtk3.json
+
+  - name: netline-vpn
+    buildsystem: simple
+    sources:
+      - type: file
+        path: netline-vpn.deb
+      - type: file
+        path: io.github.uproxe.netline.metainfo.xml
+    build-commands:
+      - ar -x netline-vpn.deb
+      - tar -xf data.tar.*
+      - install -Dm755 usr/bin/netline-vpn /app/bin/netline-vpn
+      - install -Dm755 usr/bin/netline-core /app/bin/netline-core
+      - install -Dm755 usr/bin/netline-helper /app/bin/netline-helper
+      - install -Dm755 usr/bin/netline-warp /app/bin/netline-warp
+      # списки сайтов и лицензии — там, где их ищет программа: /app/lib/netline-vpn
+      - mkdir -p /app/lib && cp -r usr/lib/netline-vpn /app/lib/ && chmod -R a+rX /app/lib/netline-vpn
+      - install -Dm644 usr/share/applications/netline-vpn.desktop /app/share/applications/io.github.uproxe.netline.desktop
+      - desktop-file-edit --set-icon=io.github.uproxe.netline /app/share/applications/io.github.uproxe.netline.desktop
+      - install -Dm644 usr/share/icons/hicolor/32x32/apps/netline-vpn.png /app/share/icons/hicolor/32x32/apps/io.github.uproxe.netline.png
+      - install -Dm644 usr/share/icons/hicolor/128x128/apps/netline-vpn.png /app/share/icons/hicolor/128x128/apps/io.github.uproxe.netline.png
+      - f=$(ls usr/share/icons/hicolor/256x256*/apps/netline-vpn.png | head -1); install -Dm644 "$f" /app/share/icons/hicolor/256x256/apps/io.github.uproxe.netline.png
+      - install -Dm644 io.github.uproxe.netline.metainfo.xml /app/share/metainfo/io.github.uproxe.netline.metainfo.xml

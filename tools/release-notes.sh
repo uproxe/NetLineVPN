@@ -23,7 +23,7 @@ cat <<NOTES
 | Любой Linux без установки | \`NetLineVPN-$VER-x86_64.AppImage\` |
 | SteamOS (Steam Deck), Linux с Flatpak | \`NetLineVPN-$VER-x86_64.flatpak\` |
 | Android 8 и новее | \`NetLineVPN-$VER-android-arm64.apk\` |
-| Роутер OpenWrt 25.12, процессор aarch64 (Cudy TR3000 и др.) | \`NetLineVPN-$VER-router-aarch64.apk\` — [инструкция](https://github.com/uproxe/NetLineVPN/blob/main/docs/ROUTER.md) |
+| Роутер OpenWrt 25.12, процессор aarch64 (Cudy TR3000 и др.) | \`NetLineVPN-$VER-router-aarch64.apk\` — проще поставить одной командой, см. [инструкцию](https://github.com/uproxe/NetLineVPN/blob/main/docs/ROUTER.md) |
 | Роутер OpenWrt 24.10, процессор aarch64 | \`NetLineVPN-$VER-router-aarch64.ipk\` |
 
 Ядра: sing-box $SING_BOX_VERSION, Xray $XRAY_VERSION, usque $USQUE_VERSION (WARP). Рядом с каждым файлом — контрольная сумма \`.sha256\`.

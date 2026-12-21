@@ -106,14 +106,25 @@ probe() { inr curl -sS -m 20 "$@"; }
 LINK="ss://2022-blake3-aes-128-gcm:$(python3 -c 'import urllib.parse,sys;print(urllib.parse.quote(sys.argv[1],safe=""))' "$SSPASS")@10.9.0.1:8388#%D0%A2%D0%B5%D1%81%D1%82"
 N add "$LINK" | grep -q '"ok":true' && ok "ссылка добавлена" || bad "netline add"
 in25 /usr/bin/netline prepare >/dev/null && in25 /usr/libexec/netline/netline-core check -c /var/run/netline/singbox.json && ok "конфигурацию принимает ядро"
+# пока идёт эта проверка, у «роутера» нет прямого выхода в интернет: ответ возможен только через свой сервер
+sudo iptables -I FORWARD 1 -s 10.9.0.0/24 -j DROP
 if start_vpn; then
   inr nft list tables | grep -q sing-box && ok "правила nftables (auto_redirect) созданы" || bad "нет таблицы nftables sing-box"
-  T="$(probe https://www.cloudflare.com/cdn-cgi/trace)"
-  if echo "$T" | grep -q '^ip=' && grep -q 'inbound connection' "$W/ss-server.log"; then ok "трафик роутера идёт через свой сервер ($(echo "$T" | grep '^ip='))"; else bad "свой сервер: $T"; tail -20 "$W/core.log"; fi
+  SS0=$(grep -c 'inbound connection' "$W/ss-server.log" || true)
+  T="$(probe https://www.cloudflare.com/cdn-cgi/trace || true)"
+  SS1=$(grep -c 'inbound connection' "$W/ss-server.log" || true)
+  if echo "$T" | grep -q '^ip='; then
+    ok "трафик роутера идёт через свой сервер ($(echo "$T" | grep '^ip='); соединений на сервере: $SS0 → $SS1)"
+  else
+    bad "свой сервер: нет ответа: $T"
+    echo "--- ядро роутера:"; tail -30 "$W/core.log"; echo "--- сервер:"; tail -20 "$W/ss-server.log"
+    inr ip route show table all | head -20; inr ip rule
+  fi
   inr /usr/bin/netline boot-check >/dev/null
   S="$(N status)"; echo "$S" | grep -q '"state":"on"' && ok "проверка после подключения: $S" || bad "boot-check: $S"
   stop_vpn
 fi
+sudo iptables -D FORWARD -s 10.9.0.0/24 -j DROP
 
 # 2. Обход блокировок
 N select builtin dpi >/dev/null

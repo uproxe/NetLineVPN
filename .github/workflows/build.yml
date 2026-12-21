@@ -381,6 +381,18 @@ jobs:
         run: |
           F="NetLineVPN-${{ needs.test.outputs.version }}-x86_64.flatpak"
           ls -la "$F"
+          flatpak install --user -y --noninteractive "$F"
+          flatpak info --user io.github.uproxe.netline
+          if OUT=$(flatpak run --command=sh io.github.uproxe.netline -c \
+              'ldd /app/bin/netline-vpn; ls /app/lib/netline-vpn/rules; for c in core helper warp; do test -x /app/bin/netline-$c && echo "есть netline-$c"; done' 2>&1); then
+            echo "$OUT"
+            if echo "$OUT" | grep -q "not found"; then echo "::error::Во Flatpak не хватает библиотек"; exit 1; fi
+            for x in "есть netline-core" "есть netline-helper" "есть netline-warp" geoip-ru.srs; do
+              echo "$OUT" | grep -q "$x" || { echo "::error::Во Flatpak нет: $x"; exit 1; }
+            done
+          else
+            echo "::warning::Песочница Flatpak не запустилась в контейнере сборки, проверка библиотек пропущена: $OUT"
+          fi
           mkdir -p dist && cp "$F" dist/
       - uses: actions/upload-artifact@v6
         with:

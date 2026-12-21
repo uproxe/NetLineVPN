@@ -67,7 +67,7 @@ AmneziaWG и формат Clash (YAML) пока не поддерживаютс�
 | Любой другой Linux | `NetLineVPN-…-x86_64.AppImage` | `chmod +x NetLineVPN-*.AppImage` и запустить. |
 | SteamOS (Steam Deck), Linux с Flatpak | `NetLineVPN-…-x86_64.flatpak` | `flatpak install --user ./NetLineVPN-*-x86_64.flatpak` — подробнее ниже. |
 | Android 8 и новее | `NetLineVPN-…-android-arm64.apk` | Откройте файл на телефоне и разрешите установку из этого источника. |
-| Роутер OpenWrt 25.12 / 24.10 (aarch64) | `NetLineVPN-…-router-aarch64.apk` / `.ipk` | Пункт «Службы → NetLine VPN»: VPN для всей домашней сети. **[Инструкция →](docs/ROUTER.md)** |
+| Роутер OpenWrt 25.12 / 24.10 (aarch64) | `NetLineVPN-…-router-aarch64.apk` / `.ipk` | Пункт «Службы → NetLine VPN»: VPN для всей домашней сети. Ставится одной командой — **[инструкция →](docs/ROUTER.md)** |
 
 Предупреждения Windows и macOS появляются потому, что у программы нет платной подписи Microsoft и Apple.
 

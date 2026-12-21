@@ -36,19 +36,21 @@ in24() { sudo chroot "$W/r24" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin
 # ───────── OpenWrt 25.12: пакеты .apk ─────────
 rootfs "$WRT25" "$W/r25"
 DESC="$(cat "$OUT/description")"
+MK="${APK_MKPKG:?нужен упаковщик apk: router/build-apk-tools.sh}"
 for A in aarch64 x86_64; do
-  sudo rm -rf "$W/r25/tmp/stage" "$W/r25/tmp/scripts"
-  sudo cp -r "$OUT/stage-$A" "$W/r25/tmp/stage"; sudo cp -r "$OUT/scripts-$A" "$W/r25/tmp/scripts"
-  sudo chown -R 0:0 "$W/r25/tmp/stage" "$W/r25/tmp/scripts"
-  sudo cp "$ROOT/router/mkapk.sh" "$W/r25/tmp/mkapk.sh"
-  in25 /bin/sh /tmp/mkapk.sh /tmp/stage /tmp/scripts "$VER" "/tmp/luci-app-netline-$VER-r1-$A.apk" "$DESC"
-  sudo cp "$W/r25/tmp/luci-app-netline-$VER-r1-$A.apk" "$OUT/"
-  sudo chown "$(id -u):$(id -g)" "$OUT/luci-app-netline-$VER-r1-$A.apk"
-  ok "пакет .apk для $A: $(du -h "$OUT/luci-app-netline-$VER-r1-$A.apk" | cut -f1)"
+  sudo rm -rf "$W/pk"; mkdir -p "$W/pk"
+  cp -r "$OUT/stage-$A" "$W/pk/stage"; cp -r "$OUT/scripts-$A" "$W/pk/scripts"
+  sudo chown -R 0:0 "$W/pk/stage" "$W/pk/scripts"
+  F="$OUT/luci-app-netline-$VER-r1-$A.apk"
+  sudo env APK_MKPKG="$MK" sh "$ROOT/router/mkapk.sh" "$W/pk/stage" "$W/pk/scripts" "$VER" "$F" "$DESC"
+  sudo chown "$(id -u):$(id -g)" "$F"
+  sudo cp "$F" "$W/r25/tmp/"
+  ok "пакет .apk для $A: $(du -h "$F" | cut -f1)"
 done
-
-in25 apk update >/dev/null
-in25 apk add --allow-untrusted "/tmp/luci-app-netline-$VER-r1-x86_64.apk" || bad "apk add не установил пакет"
+sudo rm -rf "$W/pk"
+in25 apk --version || true
+sudo cp "$ROOT/router/install.sh" "$W/r25/tmp/install.sh"
+in25 env NETLINE_PKG="/tmp/luci-app-netline-$VER-r1-x86_64.apk" sh /tmp/install.sh || bad "установка .apk (router/install.sh) не прошла"
 in25 apk info -e luci-app-netline >/dev/null && ok "установлен в OpenWrt $WRT25 (вместе с kmod-tun, curl)"
 in25 grep -q '^netline:' /etc/passwd && ok "создан пользователь netline" || bad "нет пользователя netline"
 in25 grep -q 'netline cron' /etc/crontabs/root && ok "обновление подписок в cron" || bad "нет задания cron"
@@ -141,8 +143,8 @@ fi
 # ───────── OpenWrt 24.10: .ipk ─────────
 rootfs "$WRT24" "$W/r24"
 sudo cp "$OUT/luci-app-netline_${VER}-r1_x86_64.ipk" "$W/r24/tmp/"
-in24 opkg update >/dev/null
-in24 opkg install "/tmp/luci-app-netline_${VER}-r1_x86_64.ipk" >/dev/null || bad "opkg install не установил пакет"
+sudo cp "$ROOT/router/install.sh" "$W/r24/tmp/install.sh"
+in24 env NETLINE_PKG="/tmp/luci-app-netline_${VER}-r1_x86_64.ipk" sh /tmp/install.sh >/dev/null || bad "установка .ipk (router/install.sh) не прошла"
 in24 /usr/bin/netline add "$LINK" | grep -q '"ok":true' && in24 /usr/bin/netline prepare >/dev/null && \
   in24 /usr/libexec/netline/netline-core check -c /var/run/netline/singbox.json && ok "OpenWrt $WRT24: .ipk установлен, конфигурация собрана"
 

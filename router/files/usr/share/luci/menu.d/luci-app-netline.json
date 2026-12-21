@@ -1,0 +1,13 @@
+{
+	"admin/services/netline": {
+		"title": "NetLine VPN",
+		"order": 5,
+		"action": {
+			"type": "view",
+			"path": "netline/main"
+		},
+		"depends": {
+			"acl": [ "luci-app-netline" ]
+		}
+	}
+}

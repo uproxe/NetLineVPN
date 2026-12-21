@@ -46,6 +46,7 @@ fn platform(state: State<'_, AppState>, args: Value) -> Value {
         "rulesDir": state.rules_dir.to_string_lossy(),
         "autostart": sys::autostart_get(),
         "appimage": std::env::var_os("APPIMAGE").is_some(),
+        "flatpak": sys::flatpak(),
     })
 }
 
@@ -274,9 +275,9 @@ fn main() {
             let paths = app.path();
             let config_dir = paths.app_config_dir()?;
             let data_dir = paths.app_local_data_dir()?;
-            let rules_dir = paths.resource_dir().map(|d| d.join("rules")).unwrap_or_default();
             std::fs::create_dir_all(&config_dir)?;
             std::fs::create_dir_all(&data_dir)?;
+            let rules_dir = sys::rules_for_core(paths.resource_dir().map(|d| d.join("rules")).unwrap_or_default(), &data_dir);
             sys::init(data_dir.clone());
 
             let toggle = build_tray(app).ok();

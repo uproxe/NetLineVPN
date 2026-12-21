@@ -104,6 +104,11 @@ pub enum Priv {
     Pkexec,
     #[allow(dead_code)]
     Osascript,
+    /// Flatpak: ядро на основной системе (flatpak-spawn --host), с pkexec — для режима VPN
+    #[allow(dead_code)]
+    HostRoot,
+    #[allow(dead_code)]
+    HostUser,
 }
 
 pub struct Proc {
@@ -113,13 +118,21 @@ pub struct Proc {
 }
 
 #[cfg(unix)]
+// A — номер процесса программы или (Flatpak: у песочницы свои номера) файл, который программа обновляет
+// каждые несколько секунд. Если программы не стало, ядро останавливается само.
 const WRAPPER: &str = r#"A="$1"; S="$2"; L="$3"; shift 3
+alive() { case "$A" in /*) [ $(( $(date +%s) - $(stat -c %Y "$A" 2>/dev/null || echo 0) )) -lt 20 ] ;; *) kill -0 "$A" 2>/dev/null ;; esac; }
 "$@" >>"$L" 2>&1 </dev/null &
 P=$!
-while kill -0 "$P" 2>/dev/null && kill -0 "$A" 2>/dev/null && [ ! -e "$S" ]; do sleep 1; done
+while kill -0 "$P" 2>/dev/null && alive && [ ! -e "$S" ]; do sleep 1; done
 kill -TERM "$P" 2>/dev/null
 wait "$P"
 "#;
+
+/// Flatpak: файл «программа жива» для ядра, запущенного на основной системе
+fn heartbeat_file(run_dir: &Path) -> PathBuf {
+    run_dir.join("alive")
+}
 
 #[cfg(unix)]
 fn sh_quote(s: &str) -> String {
@@ -221,8 +234,9 @@ fn spawn_impl(name: &'static str, exe: &Path, args: &[String], log: &Path, run_d
 fn spawn_impl(name: &'static str, exe: &Path, args: &[String], log: &Path, run_dir: &Path, how: Priv) -> Result<Proc, String> {
     let stop = run_dir.join(format!("stop-{name}-{}", now_ms()));
     let _ = fs::remove_file(&stop);
+    let host = matches!(how, Priv::HostRoot | Priv::HostUser);
     let mut tail: Vec<String> = vec![
-        std::process::id().to_string(),
+        if host { heartbeat_file(run_dir).to_string_lossy().into_owned() } else { std::process::id().to_string() },
         stop.to_string_lossy().into_owned(),
         log.to_string_lossy().into_owned(),
         exe.to_string_lossy().into_owned(),
@@ -236,6 +250,15 @@ fn spawn_impl(name: &'static str, exe: &Path, args: &[String], log: &Path, run_d
         }
         Priv::Pkexec => {
             let mut c = Command::new("pkexec");
+            c.arg("/bin/sh").arg("-c").arg(WRAPPER).arg("sh").args(&tail);
+            c
+        }
+        Priv::HostRoot | Priv::HostUser => {
+            let mut c = Command::new("flatpak-spawn");
+            c.arg("--host");
+            if how == Priv::HostRoot {
+                c.arg("pkexec");
+            }
             c.arg("/bin/sh").arg("-c").arg(WRAPPER).arg("sh").args(&tail);
             c
         }
@@ -400,6 +423,9 @@ fn tun_privilege(_singbox: &Path) -> Priv {
 
 #[cfg(target_os = "linux")]
 fn tun_privilege(singbox: &Path) -> Priv {
+    if crate::sys::flatpak() {
+        return Priv::HostRoot;
+    }
     if unsafe { libc::geteuid() } == 0 {
         return Priv::None;
     }
@@ -453,6 +479,14 @@ impl Core {
             }
         }
         let log = run_dir.join("core.log");
+        // Flatpak: ядро на основной системе следит за этим файлом и остановится, если программы не станет
+        if crate::sys::flatpak() {
+            let hb = heartbeat_file(&run_dir);
+            thread::spawn(move || loop {
+                let _ = fs::write(&hb, b"");
+                thread::sleep(Duration::from_secs(4));
+            });
+        }
         Core {
             inner: Mutex::new(Inner {
                 phase: Phase::Off,
@@ -634,9 +668,20 @@ impl Core {
             }
             // 2. sing-box
             let exe = core_path("netline-core");
-            let how = if req.mode == "tun" { tun_privilege(&exe) } else { Priv::None };
+            let how = if req.mode == "tun" {
+                tun_privilege(&exe)
+            } else if crate::sys::flatpak() {
+                // Flatpak: системный прокси ставит ядро — только на основной системе он подействует
+                Priv::HostUser
+            } else {
+                Priv::None
+            };
             #[cfg(target_os = "linux")]
-            let exe = if how == Priv::Pkexec { rootable_copy(&exe, &self.run_dir) } else { exe };
+            let exe = match how {
+                Priv::Pkexec => rootable_copy(&exe, &self.run_dir),
+                Priv::HostRoot | Priv::HostUser => crate::sys::flatpak_host_path(&exe).unwrap_or(exe),
+                _ => exe,
+            };
             let args = vec![
                 "run".into(),
                 "-c".into(),
@@ -647,7 +692,7 @@ impl Core {
             let p = Proc::spawn("core", &exe, &args, &self.log, &self.run_dir, how)?;
             self.add(gen, p)?;
             // ждём, пока ядро начнёт отвечать (с окном пароля — дольше)
-            let limit = if how == Priv::None { 30 } else { 180 };
+            let limit = if matches!(how, Priv::None | Priv::HostUser) { 30 } else { 180 };
             let t = Instant::now();
             loop {
                 if self.inner.lock().unwrap().gen != gen {
@@ -661,8 +706,13 @@ impl Core {
                     if how == Priv::Osascript && (tail.contains("-128") || tail.to_lowercase().contains("cancel")) {
                         return Err("Подключение отменено: пароль администратора не введён".into());
                     }
-                    if how == Priv::Pkexec && (tail.contains("126") || tail.contains("Not authorized") || tail.contains("dismissed")) {
+                    if matches!(how, Priv::Pkexec | Priv::HostRoot)
+                        && (tail.contains("126") || tail.contains("Not authorized") || tail.contains("dismissed"))
+                    {
                         return Err("Подключение отменено: пароль не введён".into());
+                    }
+                    if matches!(how, Priv::HostRoot | Priv::HostUser) && tail.contains("flatpak-spawn") {
+                        return Err("Flatpak не разрешил запустить ядро VPN на компьютере. Переустановите программу".into());
                     }
                     return Err(explain(&tail));
                 }

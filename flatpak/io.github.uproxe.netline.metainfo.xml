@@ -1,0 +1,26 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<component type="desktop-application">
+  <id>io.github.uproxe.netline</id>
+  <name>NetLine VPN</name>
+  <summary>Простой и быстрый клиент VPN и прокси</summary>
+  <metadata_license>CC0-1.0</metadata_license>
+  <project_license>MIT</project_license>
+  <developer id="io.github.uproxe">
+    <name>uproxe</name>
+  </developer>
+  <description>
+    <p>Вставьте ссылку или подписку, нажмите одну кнопку — и весь трафик компьютера идёт через ваш сервер.
+      VLESS (REALITY, XHTTP), VMess, Trojan, Shadowsocks, Hysteria2, TUIC, WireGuard, OpenVPN, SOCKS и HTTP.</p>
+    <p>Без своего сервера — встроенные Cloudflare WARP и обход блокировок.</p>
+    <p>Режим VPN включается с паролем администратора: ядро VPN запускается на компьютере, вне песочницы Flatpak.</p>
+  </description>
+  <launchable type="desktop-id">io.github.uproxe.netline.desktop</launchable>
+  <url type="homepage">https://github.com/uproxe/NetLineVPN</url>
+  <categories>
+    <category>Network</category>
+  </categories>
+  <content_rating type="oars-1.1"/>
+  <releases>
+    <release version="1.1.0" date="2026-12-21"/>
+  </releases>
+</component>

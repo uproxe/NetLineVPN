@@ -1,0 +1,4 @@
+#!/bin/sh
+# NetLine VPN для роутера: управление из командной строки и для страницы в LuCI.
+#   netline state | status | add <ссылка или адрес подписки> | update | connect | disconnect | why | log
+exec /usr/libexec/netline/qjs --std /usr/share/netline/router.js "$@"

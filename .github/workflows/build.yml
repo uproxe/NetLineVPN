@@ -1,11 +1,11 @@
 # Сборка NetLine VPN: тесты, проверка конфигураций настоящими ядрами,
-# установщики для Windows, macOS, Linux и Android, выпуск релиза.
+# установщики для Windows, macOS, Linux (и Flatpak), Android и роутеров OpenWrt, выпуск релиза.
 #
 # Релиз выходит сам, когда в main попадает новая версия (файл VERSION, тега ещё нет),
 # при отправке тега v* или кнопкой «Run workflow» с галочкой «release».
 # Релиз не ждёт macOS (у GitHub бывают очереди на эти машины): .dmg добавляется в него, когда соберётся.
 name: build
-run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} — ветка {1}', inputs.release && 'Выпуск' || inputs.only_tests && 'Только тесты' || 'Проверка сборки', github.ref_name) || github.event.head_commit.message }}
+run-name: ${{ github.event_name == 'workflow_dispatch' && format('{0} — ветка {1}', inputs.release && 'Выпуск' || inputs.part != 'всё' && format('Проверка — {0}', inputs.part) || 'Проверка сборки', github.ref_name) || github.event.head_commit.message }}
 
 on:
   push:
@@ -18,10 +18,11 @@ on:
         description: 'Выпустить релиз v<версия из VERSION>'
         type: boolean
         default: false
-      only_tests:
-        description: 'Только тесты, без сборки установщиков'
-        type: boolean
-        default: false
+      part:
+        description: 'Что собрать'
+        type: choice
+        options: ['всё', 'тесты', 'роутер', 'flatpak']
+        default: 'всё'
 
 permissions:
   contents: read
@@ -66,7 +67,9 @@ jobs:
         run: node tests/test.js
       - name: Синтаксис скриптов и JSON
         run: |
-          for f in $(git ls-files '*.js'); do node --check "$f"; done
+          # страница LuCI — тело функции (её так загружает LuCI), остальное — обычные скрипты
+          for f in $(git ls-files '*.js' | grep -v '^router/files/www/'); do node --check "$f"; done
+          for f in $(git ls-files 'router/files/www/*.js'); do node -e "new Function(require('fs').readFileSync('$f','utf8'))"; done
           for f in $(git ls-files '*.sh'); do bash -n "$f"; done
           python3 -c "import json,sys; [json.load(open(f)) for f in sys.argv[1:]]" $(git ls-files '*.json')
           echo "без ошибок"
@@ -77,13 +80,13 @@ jobs:
         continue-on-error: true
         timeout-minutes: 12
         env:
-          WG_DIAG: ${{ inputs.only_tests && '1' || '' }}
+          WG_DIAG: ${{ inputs.part == 'тесты' && '1' || '' }}
         run: bash tests/warp-e2e.sh
 
   windows:
     name: Windows
     needs: test
-    if: ${{ !inputs.only_tests }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.part == 'всё' }}
     runs-on: windows-latest
     timeout-minutes: 60
     steps:
@@ -138,7 +141,7 @@ jobs:
   linux:
     name: Linux
     needs: test
-    if: ${{ !inputs.only_tests }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.part == 'всё' || inputs.part == 'flatpak' }}
     runs-on: ubuntu-22.04
     timeout-minutes: 60
     steps:
@@ -196,7 +199,7 @@ jobs:
   macos:
     name: macOS
     needs: test
-    if: ${{ !inputs.only_tests }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.part == 'всё' }}
     # Intel: у машин Apple Silicon на GitHub бывают долгие очереди. Сборка всё равно универсальная (M1–M4 и Intel)
     runs-on: macos-15-intel
     timeout-minutes: 90
@@ -254,7 +257,7 @@ jobs:
   android:
     name: Android
     needs: test
-    if: ${{ !inputs.only_tests }}
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.part == 'всё' }}
     runs-on: ubuntu-24.04
     timeout-minutes: 60
     steps:
@@ -306,9 +309,83 @@ jobs:
           if-no-files-found: error
           retention-days: 7
 
+  router:
+    name: Роутер (OpenWrt)
+    needs: test
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.part == 'всё' || inputs.part == 'роутер' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with:
+          node-version: '22'
+      - uses: actions/setup-go@v6
+        with:
+          go-version: '1.26.x'
+          cache: false
+      - name: Ядра для роутера (aarch64 и x86-64)
+        run: bash router/fetch-cores.sh "$PWD/rcores"
+      - name: Пакеты .ipk
+        run: |
+          bash tools/fetch-cores.sh rules "$PWD/rrules"
+          for a in aarch64 x86_64; do bash router/build.sh "$a" "$PWD/rcores/$a" "$PWD/rrules" "$PWD/rout"; done
+      - name: Пакеты .apk и проверка в настоящей OpenWrt 25.12 и 24.10
+        run: bash router/ci.sh rout rcores
+      - name: Файлы для релиза
+        run: |
+          VER="${{ needs.test.outputs.version }}"
+          mkdir -p dist
+          cp "rout/luci-app-netline-$VER-r1-aarch64.apk" "dist/NetLineVPN-$VER-router-aarch64.apk"
+          cp "rout/luci-app-netline_${VER}-r1_aarch64.ipk" "dist/NetLineVPN-$VER-router-aarch64.ipk"
+          ls -la dist
+      - uses: actions/upload-artifact@v6
+        with:
+          name: router
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
+  flatpak:
+    name: Flatpak
+    needs: [test, linux]
+    if: ${{ github.event_name != 'workflow_dispatch' || inputs.part == 'всё' || inputs.part == 'flatpak' }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 60
+    container:
+      image: ghcr.io/flathub-infra/flatpak-github-actions:gnome-51
+      options: --privileged
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/download-artifact@v6
+        with:
+          name: linux
+          path: linux
+      - name: Исходники для Flatpak
+        run: |
+          cp linux/netline-vpn_*_amd64.deb flatpak/netline-vpn.deb
+          git clone -q --depth 1 https://github.com/flathub/shared-modules flatpak/shared-modules
+      - uses: flathub-infra/flatpak-github-actions/flatpak-builder@master
+        with:
+          bundle: NetLineVPN-${{ needs.test.outputs.version }}-x86_64.flatpak
+          manifest-path: flatpak/io.github.uproxe.netline.yml
+          cache-key: flatpak-${{ hashFiles('flatpak/*.yml') }}
+          upload-artifact: false
+      - name: Проверка пакета
+        run: |
+          F="NetLineVPN-${{ needs.test.outputs.version }}-x86_64.flatpak"
+          ls -la "$F"
+          mkdir -p dist && cp "$F" dist/
+      - uses: actions/upload-artifact@v6
+        with:
+          name: flatpak
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 7
+
   release:
     name: Релиз
-    needs: [test, windows, linux, android]
+    needs: [test, windows, linux, android, router, flatpak]
     if: needs.test.outputs.release == 'true'
     runs-on: ubuntu-24.04
     permissions:
@@ -337,5 +414,8 @@ jobs:
             "dist/netline-vpn-$VER-1.x86_64.rpm#Linux — Fedora, РЕД ОС, openSUSE (.rpm)" \
             "dist/netline-vpn-$VER-1-x86_64.pkg.tar.zst#Linux — Arch, Manjaro" \
             "dist/NetLineVPN-$VER-x86_64.AppImage#Linux — любой дистрибутив (AppImage)" \
-            "dist/NetLineVPN-$VER-android-arm64.apk#Android 8 и новее"
+            "dist/NetLineVPN-$VER-x86_64.flatpak#Linux — Flatpak (SteamOS, Steam Deck и др.)" \
+            "dist/NetLineVPN-$VER-android-arm64.apk#Android 8 и новее" \
+            "dist/NetLineVPN-$VER-router-aarch64.apk#Роутер OpenWrt 25.12 (aarch64, напр. Cudy TR3000)" \
+            "dist/NetLineVPN-$VER-router-aarch64.ipk#Роутер OpenWrt 24.10 (aarch64)"
           gh release create "v$VER" --target "$GITHUB_SHA" --title "NetLine VPN $VER" --notes-file notes.md "$@" dist/*.sha256

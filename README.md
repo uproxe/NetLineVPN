@@ -4,9 +4,9 @@
 
 [![Сборка](https://github.com/uproxe/NetLineVPN/actions/workflows/build.yml/badge.svg?branch=main)](https://github.com/uproxe/NetLineVPN/actions/workflows/build.yml)
 [![Лицензия: MIT](https://img.shields.io/badge/%D0%BB%D0%B8%D1%86%D0%B5%D0%BD%D0%B7%D0%B8%D1%8F-MIT-blue.svg)](LICENSE)
-![Windows | macOS | Linux | Android](https://img.shields.io/badge/%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D1%8B-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android-lightgrey)
+![Windows | macOS | Linux | Android | OpenWrt](https://img.shields.io/badge/%D1%81%D0%B8%D1%81%D1%82%D0%B5%D0%BC%D1%8B-Windows%20%7C%20macOS%20%7C%20Linux%20%7C%20Android%20%7C%20OpenWrt-lightgrey)
 
-Простой и быстрый клиент VPN и прокси для Windows, macOS, Linux и Android.
+Простой и быстрый клиент VPN и прокси для Windows, macOS, Linux, Android и роутеров на OpenWrt.
 Вставьте ссылку или подписку, нажмите одну кнопку — и весь трафик устройства идёт через ваш сервер.
 Своего сервера нет — есть встроенные Cloudflare WARP и обход блокировок.
 Без аккаунтов, без рекламы и телеметрии.
@@ -65,9 +65,21 @@ AmneziaWG и формат Clash (YAML) пока не поддерживаютс�
 | openSUSE | `netline-vpn-…x86_64.rpm` | `sudo zypper install --allow-unsigned-rpm ./netline-vpn-*.x86_64.rpm` |
 | Arch, Manjaro | `netline-vpn-…-x86_64.pkg.tar.zst` | `sudo pacman -U ./netline-vpn-*-x86_64.pkg.tar.zst` |
 | Любой другой Linux | `NetLineVPN-…-x86_64.AppImage` | `chmod +x NetLineVPN-*.AppImage` и запустить. |
+| SteamOS (Steam Deck), Linux с Flatpak | `NetLineVPN-…-x86_64.flatpak` | `flatpak install --user ./NetLineVPN-*-x86_64.flatpak` — подробнее ниже. |
 | Android 8 и новее | `NetLineVPN-…-android-arm64.apk` | Откройте файл на телефоне и разрешите установку из этого источника. |
+| Роутер OpenWrt 25.12 / 24.10 (aarch64) | `NetLineVPN-…-router-aarch64.apk` / `.ipk` | Пункт «Службы → NetLine VPN»: VPN для всей домашней сети. **[Инструкция →](docs/ROUTER.md)** |
 
 Предупреждения Windows и macOS появляются потому, что у программы нет платной подписи Microsoft и Apple.
+
+### Steam Deck и другие системы с Flatpak
+
+1. Перейдите в режим рабочего стола и скачайте `NetLineVPN-…-x86_64.flatpak`.
+2. В Konsole: `flatpak install --user ~/Downloads/NetLineVPN-*-x86_64.flatpak`. Если Flatpak попросит, он сам скачает
+   с Flathub среду GNOME, на которой работает программа. NetLine VPN появится в меню, раздел «Интернет».
+3. Для режима VPN система спросит пароль администратора. На Steam Deck его по умолчанию нет — задайте один раз командой
+   `passwd` в Konsole. Без пароля работает режим «Системный прокси» (Настройки).
+
+AppImage на Steam Deck тоже работает (с версии 1.1.0 исправлена ошибка «Нет прав на создание VPN-подключения»).
 
 ## Как пользоваться
 
@@ -124,6 +136,8 @@ macOS — `~/Library/Application Support/io.github.uproxe.netline`, Linux — `~
 | Интерфейс и логика | `ui/` | Страница на чистом JavaScript: разбор ссылок и подписок (`lib/links.js`), сборка конфигураций ядер (`lib/config.js`), регистрация WARP и ключи (`lib/warp.js`), объяснение ошибок (`lib/diag.js`). Одна и та же на компьютере и Android |
 | Компьютер | `desktop/` | Tauri 2 (Rust): окно на системном движке, трей, автозапуск, запуск ядер, права на VPN |
 | Android | `android/` | Java: WebView с тем же интерфейсом, `VpnService` + hev-socks5-tunnel, плитка быстрых настроек |
+| Роутер | `router/` | OpenWrt: страница LuCI, служба procd, логика на QuickJS (те же `ui/lib`), пакеты `.apk` и `.ipk`, проверка в настоящей OpenWrt |
+| Flatpak | `flatpak/` | Манифест: программа из пакета `.deb`, ядро VPN — на компьютере через `flatpak-spawn --host` |
 | Ядра | `cores.env` | sing-box — VPN (TUN), DNS, правила, обход блокировок и большинство протоколов; Xray — XHTTP, mKCP, VLESS Encryption, конфигурации Xray из подписок и WARP через WireGuard; usque — WARP через MASQUE |
 | Значки | `branding/` | SVG; `tools/make_icons.py` делает PNG, ICO, ICNS и значки Android |
 

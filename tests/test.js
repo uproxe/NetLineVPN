@@ -479,4 +479,42 @@ t('Причина неудачи: по журналу последнего по�
   assert.strictEqual(D.lastSession('a\n===== 1\nb\n===== 2\nc\n\u001b[31mERROR\u001b[0m d'), '===== 2\nc\nERROR d');
 });
 
+// ───────── версия для роутера (router.js под Node вместо QuickJS) ─────────
+
+t('Роутер: ссылки, подписка-автовыбор без Xray, WARP и обход блокировок', () => {
+  const fs = require('fs'), path = require('path'), os = require('os'), cp = require('child_process');
+  const R = fs.mkdtempSync(path.join(os.tmpdir(), 'nl-router-'));
+  const share = path.join(R, 'usr/share/netline');
+  fs.mkdirSync(share, { recursive: true });
+  ['links', 'config', 'warp', 'diag'].forEach((f) => fs.copyFileSync(path.join(__dirname, '../ui/lib', f + '.js'), path.join(share, f + '.js')));
+  fs.writeFileSync(path.join(share, 'VERSION'), '9.9.9');
+  fs.mkdirSync(path.join(R, 'etc/init.d'), { recursive: true });
+  fs.writeFileSync(path.join(R, 'etc/passwd'), 'root:x:0:0::/root:/bin/ash\nnetline:x:5567:5567::/var/run/netline:/bin/false\n');
+  fs.writeFileSync(path.join(R, 'etc/init.d/netline'), '#!/bin/sh\nexit 1\n', { mode: 0o755 });
+  const N = (...a) => {
+    const r = cp.spawnSync(process.execPath, [path.join(__dirname, 'router-node.js')].concat(a), { env: Object.assign({}, process.env, { NETLINE_ROOT: R, NETLINE_XRAY: '/nonexistent' }), encoding: 'utf8' });
+    return JSON.parse(r.stdout.trim().split('\n').pop());
+  };
+  assert.strictEqual(N('state').version, '9.9.9');
+  assert.ok(N('add', 'vless://0e9f3b3a-1c2d-4e5f-8a9b-0c1d2e3f4a5b@nl.example.com:443?security=reality&pbk=Z84J2IelR9ch3k8VtlVhhs5ycBUlXA7wHBWcBrjqnAw&sid=ab&sni=a.com#NL').ok);
+  assert.ok(/нужно ядро Xray/.test(N('add', 'vless://0e9f3b3a-1c2d-4e5f-8a9b-0c1d2e3f4a5b@x.example.com:443?type=xhttp&security=tls#X').ok && N('prepare').error));
+  const st = N('state');
+  assert.strictEqual(st.nodes.length, 2);
+  assert.strictEqual(st.nodes[0].src, undefined);   // ключи серверов странице не отдаются
+  N('select', 'node', st.nodes[0].id);
+  const info = N('prepare');
+  assert.strictEqual(info.label, 'NL');
+  const sb = JSON.parse(fs.readFileSync(path.join(R, 'var/run/netline/singbox.json'), 'utf8'));
+  const tun = sb.inbounds[0];
+  assert.deepStrictEqual([tun.auto_redirect, tun.exclude_uid[0], tun.interface_name], [true, 5567, 'netline']);
+  assert.ok(!sb.route.rules.some((r) => r.process_name));
+  assert.ok(/NL_HELPER=netline/.test(fs.readFileSync(path.join(R, 'var/run/netline/env'), 'utf8')));
+  N('select', 'builtin', 'dpi');
+  assert.strictEqual(N('prepare').label, 'Обход блокировок');
+  N('select', 'builtin', 'warp');
+  assert.ok(/не зарегистрирован/.test(N('prepare').error));
+  assert.ok(/условия Cloudflare/.test(N('connect').error));
+  fs.rmSync(R, { recursive: true, force: true });
+});
+
 Promise.all(pending).then(() => console.log(process.exitCode ? 'есть ошибки' : 'все тесты пройдены: ' + passed));

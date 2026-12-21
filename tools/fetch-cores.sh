@@ -16,6 +16,17 @@ UQ="https://github.com/Diniboy1123/usque/releases/download/v$USQUE_VERSION"
 BIN="$ROOT/desktop/binaries"
 
 dl() { echo "    $1"; curl -fsSL --retry 5 --retry-delay 3 -o "$2" "$1"; }
+# распаковка zip: unzip, а где его нет (на машинах GitHub с Windows) — 7-Zip или Python
+unz() {   # <архив> <папка>
+  mkdir -p "$2"
+  if command -v unzip >/dev/null 2>&1; then unzip -qo "$1" -d "$2"
+  elif command -v 7z >/dev/null 2>&1; then
+    if command -v cygpath >/dev/null 2>&1; then 7z x -y -bd "-o$(cygpath -w "$2")" "$(cygpath -w "$1")" >/dev/null
+    else 7z x -y -bd "-o$2" "$1" >/dev/null; fi
+  else
+    "$(command -v python3 || command -v python)" -c 'import sys, zipfile; zipfile.ZipFile(sys.argv[1]).extractall(sys.argv[2])' "$1" "$2"
+  fi
+}
 
 # Xray публикует контрольные суммы в файлах .dgst
 xray() {   # <архив> <папка>
@@ -25,12 +36,12 @@ xray() {   # <архив> <папка>
     have="$( (sha256sum "$TMP/$1" 2>/dev/null || shasum -a 256 "$TMP/$1") | awk '{print $1}')"
     [ -z "$want" ] || [ "$want" = "$have" ] || { echo "Контрольная сумма Xray не совпала: $1"; exit 1; }
   fi
-  mkdir -p "$2"; unzip -qo "$TMP/$1" -d "$2"
+  unz "$TMP/$1" "$2"
 }
 singbox() {   # <архив> <папка>
   dl "$SB/$1" "$TMP/$1"
   mkdir -p "$2"
-  case "$1" in *.zip) unzip -qo "$TMP/$1" -d "$2" ;; *) tar -xzf "$TMP/$1" -C "$2" ;; esac
+  case "$1" in *.zip) unz "$TMP/$1" "$2" ;; *) tar -xzf "$TMP/$1" -C "$2" ;; esac
 }
 
 # usque публикует общий файл checksums.txt
@@ -41,7 +52,7 @@ usque() {   # <система_архитектура> <папка>
   want="$(grep " $f\$" "$TMP/usque-sums.txt" | awk '{print $1}')"
   have="$( (sha256sum "$TMP/$f" 2>/dev/null || shasum -a 256 "$TMP/$f") | awk '{print $1}')"
   [ -n "$want" ] && [ "$want" = "$have" ] || { echo "Контрольная сумма usque не совпала: $f"; exit 1; }
-  mkdir -p "$2"; unzip -qo "$TMP/$f" -d "$2"
+  unz "$TMP/$f" "$2"
 }
 
 rules() {   # <папка>

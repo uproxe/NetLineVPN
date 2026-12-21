@@ -611,13 +611,25 @@ function traffic() {
   try { const t = JSON.parse(line); return { up: t.up || 0, down: t.down || 0 }; } catch (e) { return null; }
 }
 
-/** Другие VPN-службы, которые будут мешать */
+/** Другие VPN-службы, которые будут мешать (по запущенным процессам) */
 function conflicts() {
-  const names = { passwall: 'PassWall', passwall2: 'PassWall 2', ssclash: 'SSClash', clash: 'Clash', openclash: 'OpenClash', v2raya: 'v2rayA',
-    homeproxy: 'HomeProxy', podkop: 'Podkop', 'sing-box': 'sing-box', xray: 'Xray', mihomo: 'Mihomo', nikki: 'Nikki' };
-  return Object.keys(names).filter(function (n) {
-    return exists(ROOT + '/etc/init.d/' + n) && run([ROOT + '/etc/init.d/' + n, 'running']).code === 0;
-  }).map(function (n) { return names[n]; });
+  const found = {};
+  const rd = os.readdir(ROOT + '/proc');
+  (rd[1] === 0 ? rd[0] : []).forEach(function (pid) {
+    if (!/^\d+$/.test(pid)) return;
+    const cmd = (read(ROOT + '/proc/' + pid + '/cmdline') || '').replace(/\0/g, ' ');
+    if (!cmd || /netline/.test(cmd)) return;
+    if (/passwall2/.test(cmd)) found['PassWall 2'] = 1;
+    else if (/passwall/.test(cmd)) found['PassWall'] = 1;
+    else if (/v2raya/i.test(cmd)) found['v2rayA'] = 1;
+    else if (/homeproxy/.test(cmd)) found['HomeProxy'] = 1;
+    else if (/podkop/.test(cmd)) found['Podkop'] = 1;
+    else if (/openclash/i.test(cmd)) found['OpenClash'] = 1;
+    else if (/(^|\/)(clash|mihomo)( |$)/.test(cmd)) found['Clash / Mihomo (SSClash и др.)'] = 1;
+    else if (/(^|\/)sing-box( |$)/.test(cmd)) found['sing-box'] = 1;
+    else if (/(^|\/)xray( |$)/.test(cmd)) found['Xray'] = 1;
+  });
+  return Object.keys(found);
 }
 
 function publicState() {

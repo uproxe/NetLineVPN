@@ -22,11 +22,11 @@ rootfs() {   # <версия> <папка>
   for d in proc sys dev; do sudo mount --rbind "/$d" "$2/$d"; sudo mount --make-rslave "$2/$d"; done
   sudo mkdir -p "$2/tmp/run" "$2/tmp/lock"
   echo "nameserver 1.1.1.1" | sudo tee "$2/tmp/resolv.conf" >/dev/null
-  [ -e "$2/etc/resolv.conf" ] || sudo ln -sf /tmp/resolv.conf "$2/etc/resolv.conf"
+  sudo ln -sf /tmp/resolv.conf "$2/etc/resolv.conf"
 }
 cleanup() {
   sudo ip netns del nlrouter 2>/dev/null || true
-  sudo pkill -f 'netline-core|netline-warp' 2>/dev/null || true
+  sudo pkill -f 'netline-core run|netline-warp -c' 2>/dev/null || true
   for r in "$W/r25" "$W/r24"; do for d in dev sys proc; do sudo umount -R "$r/$d" 2>/dev/null || true; done; done
 }
 trap cleanup EXIT
@@ -96,7 +96,7 @@ start_vpn() {
   for _ in $(seq 1 50); do sudo ip netns exec nlrouter ss -ltn | grep -q ':20202 ' && return 0; sleep 0.2; done
   bad "ядро не открыло порт проверки"; tail -20 "$W/core.log"; return 1
 }
-stop_vpn() { sudo pkill -f 'netline-core run' || true; sudo pkill -f 'netline-warp -c' || true; sleep 1; }
+stop_vpn() { sudo pkill -f 'netline-core run -c /var/run/netline' || true; sudo pkill -f 'netline-warp -c' || true; sleep 1; }
 # запрос с самого «роутера»: он должен пройти через VPN
 probe() { inr curl -sS -m 20 "$@"; }
 

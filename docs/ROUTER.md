@@ -23,33 +23,24 @@
 
 ## Установка
 
-### 1. Выключите другие VPN-службы
+### 1. Установите одной командой
 
-Две VPN-службы на одном роутере мешают друг другу: интернет может пропасть совсем. Если стоят **PassWall 2**, **SSClash**,
-**v2rayA**, **Podkop** или **HomeProxy**, выключите их, а удалять не обязательно. Откройте терминал роутера
-(**Службы → Terminal**, войдите как `root`, или по SSH) и выполните:
-
-```sh
-for s in passwall passwall2 clash ssclash v2raya podkop homeproxy; do
-  [ -x /etc/init.d/$s ] && /etc/init.d/$s stop && /etc/init.d/$s disable
-done
-```
-
-Страница NetLine VPN сама предупредит, если какая-то из этих служб снова запущена.
-
-### 2. Установите одной командой
-
-В том же терминале:
+Другие VPN-службы (PassWall 2, SSClash и т. п.) пока не выключайте: GitHub из России открывается не всегда,
+и с работающим VPN скачать пакет проще. Откройте терминал роутера (**Службы → Terminal**, войдите как `root`,
+или по SSH) и выполните:
 
 ```sh
-wget -qO /tmp/nl.sh https://raw.githubusercontent.com/uproxe/NetLineVPN/main/router/install.sh && sh /tmp/nl.sh
+wget -O /tmp/nl.sh https://raw.githubusercontent.com/uproxe/NetLineVPN/main/router/install.sh && sh /tmp/nl.sh
 ```
 
 Команда сама найдёт последнюю версию, выберет пакет для вашей прошивки (`.apk` для 25.12, `.ipk` для 24.10),
 скачает и установит его. В конце напишет «Готово».
 
+Если команда пишет ошибку соединения (`Connection failed`, `SSL error`, `Connection reset` и т. п.), роутер не может
+достучаться до GitHub. Поставьте пакет через веб-интерфейс, способ сразу под этим абзацем: файл скачивается на компьютере, где GitHub открывается.
+
 <details>
-<summary>Другие способы: через веб-интерфейс или с компьютера</summary>
+<summary>Если команда не сработала: установка через веб-интерфейс или с компьютера</summary>
 
 Скачайте на компьютере со страницы [релизов](https://github.com/uproxe/NetLineVPN/releases/latest):
 OpenWrt **25.12** → `NetLineVPN-<версия>-router-aarch64.apk`, OpenWrt **24.10** → `NetLineVPN-<версия>-router-aarch64.ipk`.
@@ -63,7 +54,7 @@ OpenWrt **25.12** → `NetLineVPN-<версия>-router-aarch64.apk`, OpenWrt **
    В **Службы → Terminal** выполните:
 
    ```sh
-   apk update && apk add --allow-untrusted /tmp/upload.apk
+   apk update; apk add --allow-untrusted /tmp/upload.apk
    ```
 
 **С компьютера** (в Windows 10/11 это «Терминал» или PowerShell; адрес роутера — ваш,
@@ -71,15 +62,29 @@ OpenWrt **25.12** → `NetLineVPN-<версия>-router-aarch64.apk`, OpenWrt **
 
 ```sh
 scp -O NetLineVPN-1.1.0-router-aarch64.apk root@192.168.8.1:/tmp/netline.apk
-ssh root@192.168.8.1 "apk update && apk add --allow-untrusted /tmp/netline.apk"
+ssh root@192.168.8.1 "apk update; apk add --allow-untrusted /tmp/netline.apk"
 ```
 
-Для OpenWrt 24.10 последняя команда — `opkg update && opkg install /tmp/netline.ipk` (файл `.ipk`).
+Для OpenWrt 24.10 последняя команда — `opkg update; opkg install /tmp/netline.ipk` (файл `.ipk`).
 
 Ключ `--allow-untrusted` нужен потому, что пакет подписан не ключом OpenWrt. Так ставятся все пакеты не из каталога OpenWrt,
 включая PassWall.
 
 </details>
+
+### 2. Выключите другие VPN-службы
+
+Две VPN-службы на одном роутере мешают друг другу: интернет может пропасть совсем. Если стоят **PassWall 2**, **SSClash**,
+**v2rayA**, **Podkop** или **HomeProxy**, выключите их, а удалять не обязательно:
+
+```sh
+for s in passwall passwall2 clash ssclash v2raya podkop homeproxy; do
+  [ -x /etc/init.d/$s ] && { /etc/init.d/$s stop; /etc/init.d/$s disable; }
+done
+```
+
+Сообщение `Command failed: Not found` здесь не страшно: так пишет служба, которая и так не была запущена.
+Страница NetLine VPN сама предупредит, если какая-то из этих служб снова запущена.
 
 ### 3. Подключитесь
 
@@ -110,7 +115,7 @@ opkg update && opkg install xray-core  # OpenWrt 24.10
 
 ## Обновление и удаление
 
-Новая версия ставится той же командой, что и первая (шаг 2). Серверы, подписки и настройки сохраняются.
+Новая версия ставится той же командой, что и первая (шаг 1). Серверы, подписки и настройки сохраняются.
 Они хранятся в `/etc/netline` и переживают и обновление прошивки (sysupgrade).
 
 Удаление:
@@ -127,7 +132,7 @@ opkg remove luci-app-netline      # OpenWrt 24.10
 | После установки нет пункта в «Службах» | Обновите страницу с очисткой кэша (Ctrl+F5) или выйдите и войдите снова. Если не помогло: `rm -f /tmp/luci-indexcache*; /etc/init.d/rpcd restart` |
 | `apk add` пишет, что не хватает места | Удалите то, чем не пользуетесь, например v2rayA и SSClash: `apk del luci-app-v2raya v2raya` |
 | Пакет не ставится: «для процессоров aarch64, а у роутера …» | Роутер на другом процессоре. Пока есть пакет только для aarch64 |
-| Пропал интернет на всех устройствах | В терминале: `netline disconnect` (или `/etc/init.d/netline stop; /etc/init.d/netline disable`). Затем проверьте, не включены ли другие VPN-службы (шаг 1) |
+| Пропал интернет на всех устройствах | В терминале: `netline disconnect` (или `/etc/init.d/netline stop; /etc/init.d/netline disable`). Затем проверьте, не включены ли другие VPN-службы (шаг 2) |
 | Не подключается | «Почему?» на странице; там же «Скопировать отчёт» для владельца сервера |
 
 ## Командная строка

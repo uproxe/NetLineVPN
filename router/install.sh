@@ -1,6 +1,6 @@
 #!/bin/sh
 # Установка и обновление NetLine VPN на роутере с OpenWrt одной командой (в терминале роутера):
-#   wget -qO /tmp/nl.sh https://raw.githubusercontent.com/uproxe/NetLineVPN/main/router/install.sh && sh /tmp/nl.sh
+#   wget -O /tmp/nl.sh https://raw.githubusercontent.com/uproxe/NetLineVPN/main/router/install.sh && sh /tmp/nl.sh
 # Сам выбирает пакет: .apk для OpenWrt 25.12 и новее, .ipk для 24.10.
 # NETLINE_PKG=/путь/к/пакету — поставить уже скачанный файл (так проверяется в сборке).
 set -e

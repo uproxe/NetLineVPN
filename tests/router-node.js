@@ -34,6 +34,7 @@ const os = {
   mkdir: (f, mode) => { try { fs.mkdirSync(f, mode); return 0; } catch (e) { return -17; } },
   stat: (f) => { try { const s = fs.statSync(f); return [{ mtime: s.mtimeMs, size: s.size }, 0]; } catch (e) { return [null, -2]; } },
   readlink: () => [String(process.pid), 0],
+  readdir: (d) => { try { return [fs.readdirSync(d), 0]; } catch (e) { return [[], -2]; } },
   sleep: (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms),
   kill: (pid, sig) => { try { process.kill(pid, sig); } catch (e) { /* уже нет */ } },
   waitpid: () => [0, 0],

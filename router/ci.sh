@@ -4,7 +4,7 @@
 # Что проверяется:
 #   OpenWrt 25.12: установка .apk, страница и команды, конфигурации принимает ядро, затем VPN по-настоящему
 #   в отдельном сетевом пространстве («роутер»): свой сервер (Shadowsocks), «Обход блокировок» и Cloudflare WARP —
-#   с перехватом трафика самого роутера (TUN + nftables) и вспомогательными ядрами мимо VPN.
+#   с перехватом трафика самого роутера и устройства в его сети (TUN + nftables) и вспомогательными ядрами мимо VPN.
 #   OpenWrt 24.10: установка .ipk и сборка конфигурации.
 set -euo pipefail
 OUT="$(realpath "$1")"; CORES="$(realpath "$2")"
@@ -25,6 +25,7 @@ rootfs() {   # <версия> <папка>
   sudo ln -sf /tmp/resolv.conf "$2/etc/resolv.conf"
 }
 cleanup() {
+  sudo ip netns del nlclient 2>/dev/null || true
   sudo ip netns del nlrouter 2>/dev/null || true
   sudo pkill -f 'netline-core run|netline-warp -c' 2>/dev/null || true
   for r in "$W/r25" "$W/r24"; do for d in dev sys proc; do sudo umount -R "$r/$d" 2>/dev/null || true; done; done
@@ -82,6 +83,15 @@ sudo iptables -t nat -A POSTROUTING -s 10.9.0.0/24 -j MASQUERADE
 sudo iptables -I FORWARD -s 10.9.0.0/24 -j ACCEPT; sudo iptables -I FORWARD -d 10.9.0.0/24 -j ACCEPT
 "$SB" run -c "$W/ss-server.json" > "$W/ss-server.log" 2>&1 &
 sleep 1
+# «телефон» в домашней сети роутера: 192.168.50.2, шлюз — роутер 192.168.50.1
+sudo ip netns add nlclient
+sudo ip link add nlc0 type veth peer name nlc1
+sudo ip link set nlc0 netns nlrouter; sudo ip link set nlc1 netns nlclient
+sudo ip -n nlrouter addr add 192.168.50.1/24 dev nlc0; sudo ip -n nlrouter link set nlc0 up
+sudo ip -n nlclient addr add 192.168.50.2/24 dev nlc1; sudo ip -n nlclient link set nlc1 up; sudo ip -n nlclient link set lo up
+sudo ip -n nlclient route add default via 192.168.50.1
+sudo ip netns exec nlrouter sysctl -qw net.ipv4.ip_forward=1
+CFIP="$(getent ahostsv4 www.cloudflare.com | awk 'NR==1 {print $1}')"
 inr() { sudo ip netns exec nlrouter chroot "$W/r25" /usr/bin/env -i PATH=/usr/sbin:/usr/bin:/sbin:/bin HOME=/root "$@"; }
 
 # как /etc/init.d/netline: собрать настройки и запустить ядра (procd в chroot нет)
@@ -95,7 +105,7 @@ start_vpn() {
     sleep 1
   fi
   inr /usr/libexec/netline/netline-core run -c /var/run/netline/singbox.json -D /var/run/netline > "$W/core.log" 2>&1 &
-  for _ in $(seq 1 50); do sudo ip netns exec nlrouter ss -ltn | grep -q ':20202 ' && return 0; sleep 0.2; done
+  for _ in $(seq 1 50); do sudo ip netns exec nlrouter ss -ltn | grep -q ':20202 ' && { sleep 1; return 0; }; sleep 0.2; done
   bad "ядро не открыло порт проверки"; tail -20 "$W/core.log"; return 1
 }
 stop_vpn() { sudo pkill -f 'netline-core run -c /var/run/netline' || true; sudo pkill -f 'netline-warp -c' || true; sleep 1; }
@@ -107,7 +117,7 @@ LINK="ss://2022-blake3-aes-128-gcm:$(python3 -c 'import urllib.parse,sys;print(u
 N add "$LINK" | grep -q '"ok":true' && ok "ссылка добавлена" || bad "netline add"
 in25 /usr/bin/netline prepare >/dev/null && in25 /usr/libexec/netline/netline-core check -c /var/run/netline/singbox.json && ok "конфигурацию принимает ядро"
 # пока идёт эта проверка, у «роутера» нет прямого выхода в интернет: ответ возможен только через свой сервер
-sudo iptables -I FORWARD 1 -s 10.9.0.0/24 -j DROP
+sudo iptables -I FORWARD 1 -s 10.9.0.0/24 -j DROP; sudo iptables -I FORWARD 1 -s 192.168.50.0/24 -j DROP
 if start_vpn; then
   inr nft list tables | grep -q sing-box && ok "правила nftables (auto_redirect) созданы" || bad "нет таблицы nftables sing-box"
   SS0=$(grep -c 'inbound connection' "$W/ss-server.log" || true)
@@ -120,11 +130,26 @@ if start_vpn; then
     echo "--- ядро роутера:"; tail -30 "$W/core.log"; echo "--- сервер:"; tail -20 "$W/ss-server.log"
     inr ip route show table all | head -20; inr ip rule
   fi
+  # устройство в сети роутера: веб (TCP — перенаправление nftables) и DNS (UDP — через TUN)
+  SS0=$(grep -c 'inbound connection' "$W/ss-server.log" || true)
+  T="$(sudo ip netns exec nlclient curl -sS -m 20 --resolve "www.cloudflare.com:443:$CFIP" https://www.cloudflare.com/cdn-cgi/trace || true)"
+  SS1=$(grep -c 'inbound connection' "$W/ss-server.log" || true)
+  if echo "$T" | grep -q '^ip=' && [ "$SS1" -gt "$SS0" ]; then
+    ok "устройство в сети роутера: сайты через свой сервер ($(echo "$T" | grep '^ip='); соединений на сервере: $SS0 → $SS1)"
+  else
+    bad "устройство в сети роутера: нет ответа через VPN: $T"; tail -20 "$W/core.log"
+  fi
+  if command -v dig >/dev/null; then
+    D="$(sudo ip netns exec nlclient dig +short +time=5 +tries=2 @1.1.1.1 example.com A || true)"
+    echo "$D" | grep -qE '^[0-9]+\.[0-9]+\.[0-9]+\.[0-9]+$' && ok "устройство в сети роутера: DNS работает ($(echo "$D" | head -1))" || bad "устройство в сети роутера: DNS не ответил: $D"
+  else
+    echo "::warning::нет dig — DNS устройства не проверен"
+  fi
   inr /usr/bin/netline boot-check >/dev/null
   S="$(N status)"; echo "$S" | grep -q '"state":"on"' && ok "проверка после подключения: $S" || bad "boot-check: $S"
   stop_vpn
 fi
-sudo iptables -D FORWARD -s 10.9.0.0/24 -j DROP
+sudo iptables -D FORWARD -s 10.9.0.0/24 -j DROP; sudo iptables -D FORWARD -s 192.168.50.0/24 -j DROP
 
 # 2. Обход блокировок
 N select builtin dpi >/dev/null

@@ -12,8 +12,8 @@ elif command -v opkg >/dev/null 2>&1; then EXT=ipk
 else die "не найден ни apk, ни opkg. Это точно OpenWrt?"; fi
 
 FREE=$(df -k /overlay 2>/dev/null | awk 'NR==2 {print $4}')
-if [ -n "$FREE" ] && [ "$FREE" -lt 70000 ]; then
-	echo "Внимание: свободно $((FREE / 1024)) МБ флеш-памяти, а нужно около 70 МБ."
+if [ -n "$FREE" ] && [ "$FREE" -lt 40000 ]; then
+	echo "Внимание: свободно $((FREE / 1024)) МБ флеш-памяти, а программе нужно около 35–40 МБ."
 	echo "Если установка не пройдёт, удалите то, чем не пользуетесь (например, v2rayA или SSClash)."
 fi
 
